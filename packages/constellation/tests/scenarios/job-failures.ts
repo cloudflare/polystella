@@ -1,6 +1,6 @@
 // Web APIs only: tests/job-failures.test.ts runs this with SQLite and files, and tests/workerd/job-failures.test.ts with D1 and R2.
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { JobResult } from "../../src/jobs/contract.js";
 import { type JobInput, inputPath, jobFolder, localePath, segmentsFingerprint } from "../../src/jobs/files.js";
@@ -30,7 +30,8 @@ import { randomFrom } from "../fixtures.js";
 
 // These make hundreds of storage calls, which a busy machine does not finish in the default 5 seconds.
 const SLOW = 30_000;
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const NOW = Date.parse("2027-01-31T09:30:00.000Z");
 const ENDED = NOW + 10;
@@ -118,14 +119,14 @@ async function callsOf(storage: JobStorage, work: (s: JobStorage) => Promise<unk
   return calls;
 }
 
-/** `a` runs up to its call `i`, then `b` up to its call `k`, then the rest of `a`, then the rest of `b`. */
+/** `a` runs up to its call `i`, then `b` up to its call `k`, then the rest of `a`, then the rest of `b`. Also says how many each made. */
 async function interleave<A, B>(
   host: () => JobStorage,
   a: (s: JobStorage) => Promise<A>,
   b: (s: JobStorage) => Promise<B>,
   i: number,
   k: number,
-): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> {
+): Promise<{ results: [PromiseSettledResult<A>, PromiseSettledResult<B>]; calls: [a: number, b: number] }> {
   let release = (): void => {};
   let reached = (): void => {};
   const released = new Promise<void>((resolve) => (release = resolve));
@@ -157,7 +158,7 @@ async function interleave<A, B>(
     ),
   ]);
   await resume();
-  return [(await first)[0], second];
+  return { results: [(await first)[0], second], calls: [made, other] };
 }
 
 function valueOf<T>(settled: PromiseSettledResult<T>): T {
@@ -189,9 +190,6 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
       };
     };
 
-    // The time a file takes to store counts for a claim, so real time would make short claims fail on a slow disk.
-    beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"] }));
-    afterAll(() => void vi.useRealTimers());
     beforeAll(async () => {
       storage = tracked();
       await migrate(storage.db);
@@ -249,7 +247,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
             const given = await submission({ key: "order-1" });
             return (s) => acceptJob(s, given, NOW);
           },
-          settle: () => sweepJobs(storage, { now: NOW + 2 * HOUR, limit: 10 }),
+          settle: () => sweepJobs(storage, { now: NOW + 2 * DAY, limit: 10 }),
         },
       ],
       [
@@ -373,7 +371,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
               const answers = [valueOf(a), valueOf(b)] as { id: string; isNew: boolean }[];
               expect(new Set(answers.map(({ id }) => id)).size).toBe(1);
               expect(answers.map(({ isNew }) => isNew).sort()).toEqual([false, true]);
-              await sweepJobs(storage, { now: NOW + 2 * HOUR, limit: 10 });
+              await sweepJobs(storage, { now: NOW + 2 * DAY, limit: 10 });
               expect((await stillThere()).map(([key]) => key)).toEqual([inputPath(answers[0]?.id ?? "")]);
             },
           };
@@ -385,13 +383,13 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
           const given = await submission({ key: "order-1" });
           return {
             a: (s) => acceptJob(s, given, NOW),
-            b: (s) => sweepJobs(s, { now: NOW + 2 * HOUR, limit: 10 }),
+            b: (s) => sweepJobs(s, { now: NOW + 2 * DAY, limit: 10 }),
             check: async (a, b) => {
               valueOf(b);
               const jobs = await storage.db.all("SELECT id FROM jobs");
               if (a.status === "fulfilled") expect(await loadInput(storage.files, String(jobs[0]?.id))).toEqual(given.input);
               else expect(jobs).toEqual([]);
-              await sweepJobs(storage, { now: NOW + 4 * HOUR, limit: 10 });
+              await sweepJobs(storage, { now: NOW + 4 * DAY, limit: 10 });
               expect(await stillThere()).toHaveLength(jobs.length);
               expect(await storage.db.all("SELECT * FROM job_uploads")).toEqual([]);
             },
@@ -520,14 +518,14 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
     it.each(pairs)(
       "holds however the storage calls of the two fall: %s",
       async (_, pair) => {
-        const sizes = await pair();
-        const [callsA, callsB] = [await callsOf(storage, sizes.a), await callsOf(storage, sizes.b)];
-        for (let i = 0; i <= callsA; i++) {
-          for (let k = 0; k <= callsB; k++) {
+        // How many calls one makes depends on what the other did before, so each order says itself whether there is one more.
+        for (let i = 0, callsA = 0; i <= callsA; i++) {
+          for (let k = 0, callsB = 0; k <= callsB; k++) {
             await reset();
             const { a, b, check } = await pair();
-            const [first, second] = await interleave(tracked, a, b, i, k);
-            await check(first, second).catch((error: unknown) => {
+            const { results, calls } = await interleave(tracked, a, b, i, k);
+            [callsA, callsB] = [Math.max(callsA, calls[0]), calls[1]];
+            await check(...results).catch((error: unknown) => {
               throw new Error(`with call ${i} of the first and ${k} of the second`, { cause: error });
             });
           }
@@ -571,7 +569,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
 
           const claimStep = async (locale: string) => {
             const m = modelOf(locale);
-            const until = now + 1 + random(20);
+            const until = now + (1 + random(20)) * MINUTE;
             const claimed = await claimLocale(storage.db, { jobId: id, locale }, { now, until });
             expect(claimed !== undefined).toBe(!m.ended && m.until <= now);
             if (!claimed) return;
@@ -588,7 +586,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
             const fresh = TEXTS.filter((text) => !m.saved.has(text.id)).slice(0, 1 + random(2));
             if (fresh.length === 0) return;
             const outcomes = new Map(fresh.map((text) => [text.id, random(4) ? done(`${mine.locale} ${text.id}`) : broken]));
-            const until = now + 1 + random(20);
+            const until = now + (1 + random(20)) * MINUTE;
             const state = m.saved.size + outcomes.size;
             const send = () => saveProgress(storage, mine, { outcomes, state }, { now, until });
             if (!holds(mine)) return void (await expect(send()).rejects.toThrow(ClaimLostError));
@@ -649,9 +647,9 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
           };
 
           for (let step = 0; step < 50; step++) {
-            now += pick([0, 0, 1, 3, 9]);
-            // Often exactly at the end of a claim, or one millisecond before it.
-            const end = modelOf(pick(locales)).until - random(2);
+            now += pick([0, 0, 1, 3, 9]) * MINUTE;
+            // Often exactly at the end of a claim, or shortly before it.
+            const end = modelOf(pick(locales)).until - random(2) * MINUTE;
             if (random(5) === 0 && end > now) now = end;
             const mine = claims.size > 0 ? pick([...claims.values()]) : undefined;
             const action = pick(["claim", "claim", "renew", "save", "save", "save", "finish", "repeat", "cancel"] as const);
@@ -667,7 +665,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
             else if (action === "save") await saveStep(mine);
             else if (action === "finish") await finishStep(mine);
             else {
-              const until = now + random(20);
+              const until = now + random(20) * MINUTE;
               const renewed = renewClaim(storage.db, mine, { now, until });
               if (!holds(mine)) await expect(renewed).rejects.toThrow(ClaimLostError);
               else {

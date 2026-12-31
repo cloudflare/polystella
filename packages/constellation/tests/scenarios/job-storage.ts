@@ -1,6 +1,6 @@
 // Web APIs only: tests/job-storage.test.ts runs this with SQLite and files, and tests/workerd/job-storage.test.ts with D1 and R2.
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type JobResult, jobResultSchema, jobSchema } from "../../src/jobs/contract.js";
 import { type JobInput, jobFolder, localePath, segmentsFingerprint } from "../../src/jobs/files.js";
@@ -30,7 +30,8 @@ import {
 import { migrate } from "../../src/server/sql.js";
 import { hashKey } from "../../src/translation/replay.js";
 
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const NOW = Date.parse("2027-01-31T09:30:00.000Z");
 const at = (time: number): string => new Date(time).toISOString();
@@ -74,13 +75,13 @@ const FINISHED = {
   cancelled: { result: resultOf("partial", "CANCELLED", "CANCELLED"), succeeded: 2, failed: 0 },
 };
 
+const PROGRESS = { outcomes: new Map([["a", done("A")]]) };
+const SOON = { now: NOW, until: NOW + HOUR };
+
 export function defineJobStorageScenario(host: () => JobStorage, where: string): void {
   describe(`background jobs in storage ${where}`, () => {
     let storage: JobStorage;
 
-    // The time a file takes to store counts for a claim, so real time would make short claims fail on a slow disk.
-    beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"] }));
-    afterAll(() => void vi.useRealTimers());
     beforeAll(async () => {
       storage = host();
       await migrate(storage.db);
@@ -228,7 +229,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         expect(await findJobByKey(storage.db, given.key as NonNullable<typeof given.key>, NOW)).toBeUndefined();
 
         const { id } = await acceptJob(storage, given, NOW);
-        await sweepJobs(storage, { now: NOW + 2 * HOUR, limit: 10 });
+        await sweepJobs(storage, { now: NOW + 2 * DAY, limit: 10 });
         expect(await rows("job_uploads")).toEqual([]);
         if (upload) expect(await storage.files.get(`${jobFolder(String(upload.job_id))}/input.json`)).toBeNull();
         expect(await loadInput(storage.files, id)).toBeDefined();
@@ -255,7 +256,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
             ...storage.files,
             put: async (key, body) => {
               await storage.files.put(key, body);
-              await sweepJobs(storage, { now: NOW + 2 * HOUR, limit: 10 });
+              await sweepJobs(storage, { now: NOW + 2 * DAY, limit: 10 });
             },
           },
         };
@@ -285,7 +286,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
       it("gives a locale to one worker at a time, and its job starts with the first", async () => {
         const id = await accept();
         const claims = await Promise.all(
-          Array.from({ length: 5 }, () => claimLocale(storage.db, { jobId: id, locale: "fr-FR" }, { now: NOW, until: NOW + 1000 })),
+          Array.from({ length: 5 }, () => claimLocale(storage.db, { jobId: id, locale: "fr-FR" }, { now: NOW, until: NOW + MINUTE })),
         );
         const [mine] = claims.filter((claimed) => claimed !== undefined);
         expect(claims.filter((claimed) => claimed !== undefined)).toHaveLength(1);
@@ -318,31 +319,31 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
 
       it("finds what nobody started, what was given back and what a worker left, the longest waiting first", async () => {
         const id = await accept(["de-DE", "fr-FR", "pt-PT", "sv-SE"]);
-        await claim(id, "fr-FR", NOW, NOW + 60_000);
+        await claim(id, "fr-FR", NOW, NOW + MINUTE);
         await renewClaim(storage.db, await claim(id, "pt-PT"), { now: NOW + 5, until: NOW + 5 });
         await finishLocale(storage, await claim(id, "sv-SE"), FINISHED.success, NOW);
         const free = async (since: number, limit = 10) => (await findFreeLocales(storage.db, { since, limit })).map(({ locale }) => locale);
         expect(await free(NOW - 1)).toEqual([]);
         expect(await free(NOW)).toEqual(["de-DE"]);
-        expect(await free(NOW + 60_000)).toEqual(["de-DE", "pt-PT", "fr-FR"]);
-        expect(await free(NOW + 60_000, 2)).toEqual(["de-DE", "pt-PT"]);
-        expect(await claim(id, "fr-FR", NOW + 60_000)).toMatchObject({ epoch: 2 });
+        expect(await free(NOW + MINUTE)).toEqual(["de-DE", "pt-PT", "fr-FR"]);
+        expect(await free(NOW + MINUTE, 2)).toEqual(["de-DE", "pt-PT"]);
+        expect(await claim(id, "fr-FR", NOW + MINUTE)).toMatchObject({ epoch: 2 });
       });
 
       it("counts saved outcomes in the locale and the job, and hands them to the next worker", async () => {
         const id = await accept();
-        let mine = await claim(id, "fr-FR", NOW, NOW + 1000);
+        let mine = await claim(id, "fr-FR", NOW, NOW + MINUTE);
         mine = await saveProgress(
           storage,
           mine,
           { outcomes: new Map([["a", done("A")]]), state: { calls: 1 } },
-          { now: NOW, until: NOW + 1000 },
+          { now: NOW, until: NOW + MINUTE },
         );
         const more = new Map([
           ["b", broken],
           ["c", done("C")],
         ]);
-        mine = await saveProgress(storage, mine, { outcomes: more, state: { calls: 4 } }, { now: NOW, until: NOW + 1000 });
+        mine = await saveProgress(storage, mine, { outcomes: more, state: { calls: 4 } }, { now: NOW, until: NOW + MINUTE });
         expect(mine).toMatchObject({ succeeded: 2, failed: 1 });
         const counts = { completed: 3, succeeded: 2, failed: 1 };
         expect(await load(id)).toMatchObject({
@@ -350,12 +351,17 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
           locales: { "fr-FR": { counts: { total: 4, ...counts } } },
         });
 
-        const next = await claim(id, "fr-FR", NOW + 1000);
+        const next = await claim(id, "fr-FR", NOW + MINUTE);
         const all = new Map<string, TranslationOutcome>([["a", done("A")], ...more]);
         expect(await readProgress(storage.files, next, await FINGERPRINT)).toEqual({ outcomes: all, state: { calls: 4 } });
-        const last = await saveProgress(storage, next, { outcomes: new Map([["d", done("D")]]) }, { now: NOW + 1000, until: NOW + 2000 });
+        const last = await saveProgress(
+          storage,
+          next,
+          { outcomes: new Map([["d", done("D")]]) },
+          { now: NOW + MINUTE, until: NOW + 2 * MINUTE },
+        );
         expect(last).toMatchObject({ epoch: 2, succeeded: 3, failed: 1 });
-        await finishLocale(storage, last, FINISHED.partial, NOW + 1001);
+        await finishLocale(storage, last, FINISHED.partial, NOW + MINUTE + 1);
         expect((await load(id)).counts).toEqual({ total: 8, completed: 4, succeeded: 3, failed: 1 });
       });
 
@@ -380,7 +386,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
 
       it.each(["nobody else has it yet", "someone took it over"])("lets a worker write nothing once its time is over: %s", async (then) => {
         const id = await accept(["fr-FR"]);
-        const late = NOW + 1000;
+        const late = NOW + MINUTE;
         const mine = await claim(id, "fr-FR", NOW, late);
         const progress = { outcomes: new Map([["a", done("A")]]) };
         const kept = await saveProgress(storage, mine, progress, { now: NOW, until: late });
@@ -397,31 +403,24 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
       });
     });
 
-    describe("a store that is slower than a claim", () => {
-      const slow = (ms: number): JobStorage => ({
-        ...storage,
-        files: {
-          ...storage.files,
-          put: async (key, body) => {
-            await storage.files.put(key, body);
-            vi.setSystemTime(Date.now() + ms);
-          },
-        },
-      });
-
-      it.each(["progress", "a result"])("can't write %s after the claim's time, though nobody took over", async (what) => {
-        const id = await accept(["fr-FR"]);
-        const mine = await claim(id, "fr-FR", NOW, NOW + 1000);
-        const before = [await rows("jobs"), await rows("job_locales")];
-        const write = (at: JobStorage) =>
-          what === "progress"
-            ? saveProgress(at, mine, { outcomes: new Map([["a", done("A")]]) }, { now: NOW, until: NOW + 2000 })
-            : finishLocale(at, mine, FINISHED.success, NOW);
-        await expect(write(slow(1000))).rejects.toThrow(ClaimLostError);
-        expect([await rows("jobs"), await rows("job_locales")]).toEqual(before);
-        await write(slow(999));
-        expect((await load(id)).counts.succeeded).toBeGreaterThan(0);
-      });
+    // Nobody took over, so only the time can refuse these.
+    it.each<[string, "put" | "UPDATE job_locales", (at: JobStorage, mine: LocaleClaim) => Promise<unknown>]>([
+      ["progress whose file took too long", "put", (at, mine) => saveProgress(at, mine, PROGRESS, SOON)],
+      ["a result whose file took too long", "put", (at, mine) => finishLocale(at, mine, FINISHED.success, NOW)],
+      ["progress that waited for the database", "UPDATE job_locales", (at, mine) => saveProgress(at, mine, PROGRESS, SOON)],
+      ["a result that waited for the database", "UPDATE job_locales", (at, mine) => finishLocale(at, mine, FINISHED.success, NOW)],
+      ["a renewal that waited for the database", "UPDATE job_locales", (at, mine) => renewClaim(at.db, mine, SOON)],
+    ])("refuses %s until the claim was over", async (_, slowCall, write) => {
+      const id = await accept(["fr-FR"]);
+      const mine = await claim(id, "fr-FR", NOW, NOW + 200);
+      const before = [await rows("jobs"), await rows("job_locales")];
+      const wait = (what: string) => new Promise<void>((resolve) => (what.includes(slowCall) ? setTimeout(resolve, 250) : resolve()));
+      const slow: JobStorage = {
+        db: { ...storage.db, batch: (all) => wait(all.map(({ sql }) => sql).join()).then(() => storage.db.batch(all)) },
+        files: { ...storage.files, put: (key, body) => wait("put").then(() => storage.files.put(key, body)) },
+      };
+      await expect(write(slow, mine)).rejects.toThrow(ClaimLostError);
+      expect([await rows("jobs"), await rows("job_locales")]).toEqual(before);
     });
 
     describe("ending", () => {
@@ -475,14 +474,16 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
 
       it("goes on after a stop between the result's file and its row", async () => {
         const id = await accept(["fr-FR"]);
-        const mine = await claim(id, "fr-FR", NOW, NOW + 1000);
+        const mine = await claim(id, "fr-FR", NOW, NOW + MINUTE);
         const stopped = failing((what) => what.includes("UPDATE job_locales"), "before");
         await expect(finishLocale(stopped, mine, FINISHED.failed, NOW)).rejects.toThrow("storage failed");
         expect(await load(id)).toMatchObject({ status: "running", counts: { completed: 0 } });
         expect(await loadResult(storage, id, "fr-FR", NOW)).toBeUndefined();
-        expect(await findFreeLocales(storage.db, { since: NOW + 1000, limit: 1 })).toEqual([{ jobId: id, locale: "fr-FR" }]);
-        expect(await finishLocale(storage, await claim(id, "fr-FR", NOW + 1000), FINISHED.success, NOW + 1001)).toEqual({ jobEnded: true });
-        expect(await loadResult(storage, id, "fr-FR", NOW + 1001)).toEqual(FINISHED.success.result);
+        expect(await findFreeLocales(storage.db, { since: NOW + MINUTE, limit: 1 })).toEqual([{ jobId: id, locale: "fr-FR" }]);
+        expect(await finishLocale(storage, await claim(id, "fr-FR", NOW + MINUTE), FINISHED.success, NOW + MINUTE + 1)).toEqual({
+          jobEnded: true,
+        });
+        expect(await loadResult(storage, id, "fr-FR", NOW + MINUTE + 1)).toEqual(FINISHED.success.result);
         expect(await load(id)).toMatchObject({ status: "success", counts: { succeeded: 4 } });
       });
 
@@ -534,26 +535,26 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
           ["a", done("A")],
           ["b", done("B")],
         ]);
-        const mine = await saveProgress(storage, await claim(id, "fr-FR"), { outcomes }, { now: NOW, until: NOW + 1000 });
+        const mine = await saveProgress(storage, await claim(id, "fr-FR"), { outcomes }, { now: NOW, until: NOW + MINUTE });
         await Promise.all([cancelJob(storage.db, id, NOW + 1), cancelJob(storage.db, id, NOW + 1)]);
         await cancelJob(storage.db, id, NOW + 2);
         const stopping = await load(id);
         expect(stopping).toMatchObject({ status: "cancelling", counts: { total: 12, completed: 6, succeeded: 6 } });
         expect(stopping).toMatchObject({ locales: { "fr-FR": { status: "running" }, "pt-PT": { status: "cancelled" } } });
         // The worker learns of it at its next write. Had it died, the next one would when it claims the locale.
-        expect((await renewClaim(storage.db, mine, { now: NOW + 3, until: NOW + 1000 })).job.status).toBe("cancelling");
-        const next = await claim(id, "fr-FR", NOW + 1000);
+        expect((await renewClaim(storage.db, mine, { now: NOW + 3, until: NOW + MINUTE })).job.status).toBe("cancelling");
+        const next = await claim(id, "fr-FR", NOW + MINUTE);
         expect(next.job.status).toBe("cancelling");
         expect((await readProgress(storage.files, next, await FINGERPRINT)).outcomes).toEqual(outcomes);
 
-        expect(await finishLocale(storage, next, FINISHED.cancelled, NOW + 1001)).toEqual({ jobEnded: true });
+        expect(await finishLocale(storage, next, FINISHED.cancelled, NOW + MINUTE + 1)).toEqual({ jobEnded: true });
         expect(await load(id)).toMatchObject({
           status: "cancelled",
           counts: { total: 12, completed: 6, succeeded: 6, failed: 0 },
           locales: { "fr-FR": { status: "cancelled", errors: [{ code: "CANCELLED", count: 2 }] } },
         });
-        expect(await loadResult(storage, id, "de-DE", NOW + 1002)).toEqual(FINISHED.success.result);
-        expect(await loadResult(storage, id, "fr-FR", NOW + 1002)).toEqual(FINISHED.cancelled.result);
+        expect(await loadResult(storage, id, "de-DE", NOW + MINUTE + 2)).toEqual(FINISHED.success.result);
+        expect(await loadResult(storage, id, "fr-FR", NOW + MINUTE + 2)).toEqual(FINISHED.cancelled.result);
       });
 
       it("comes too late for a job that is done, or as good as done", async () => {

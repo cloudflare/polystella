@@ -446,7 +446,8 @@ guarantees, and what the routes and the worker have to add.
 - **How long:** the texts can't be read from 7 days after the job ended, or
   the time its request chose, at most 30 days unless the deployment allows
   more. The job itself and its key last 30 days, never shorter than its texts
-  and at least an hour. A regular sweep deletes both. It only ever deletes inside
+  and at least an hour. A regular sweep deletes both, and after a day what
+  was sent for a job that was never accepted. It only ever deletes inside
   `jobs/{id}/`, so no release and no other file. Copies in backups and in D1's
   own history last longer, as they do for stored answers.
 - **What isn't covered (code only):** the time starts when a job ends, so the

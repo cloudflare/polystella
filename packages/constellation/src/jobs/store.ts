@@ -30,8 +30,8 @@ export interface JobStorage {
   files: JobFiles;
 }
 
-/** How long a job's input may wait for its job before it counts as abandoned. */
-const UPLOAD_MS = 3_600_000;
+/** How long a job's input may wait for its job before it counts as abandoned. No upload may take longer: its file would stay. */
+const UPLOAD_MS = 24 * 3_600_000;
 
 const iso = (time: number): string => new Date(time).toISOString();
 const text = (value: SqlValue | undefined): string => String(value ?? "");
@@ -287,13 +287,17 @@ export async function claimLocale(
   return claimed.length > 0 && row ? claimOf(row) : undefined;
 }
 
-/** Only the last claim may write, and only while its time lasts. */
-const HELD = "job_id = ? AND locale = ? AND epoch = ? AND held_until > ? AND ended_at IS NULL";
-const held = ({ jobId, locale, epoch }: LocaleClaim, now: number): SqlValue[] => [jobId, locale, epoch, iso(now)];
+/**
+ * Only the last claim may write, and only while its time lasts. The database adds what went by since `held` was called, so waiting
+ * for a file or for the database itself can't hide that the time is over.
+ */
+const HELD = `job_id = ? AND locale = ? AND epoch = ? AND ended_at IS NULL AND held_until >
+  strftime('%Y-%m-%dT%H:%M:%fZ', ?, printf('%.3f seconds', (julianday('now') - julianday(?)) * 86400))`;
+const held = ({ jobId, locale, epoch }: LocaleClaim, now: number): SqlValue[] => [jobId, locale, epoch, iso(now), iso(Date.now())];
 
 /**
  * Stores a file, and then the rows that name it. The first of `statements` is the write under the claim. A worker that is late, or
- * whose same call `arrived` before, stores no file: the job's texts may be deleted by now. The time the file takes counts too.
+ * whose same call `arrived` before, stores no file: the job's texts may be deleted by now.
  */
 async function writeUnderClaim(
   { db, files }: JobStorage,
@@ -301,23 +305,23 @@ async function writeUnderClaim(
   now: number,
   content: object,
   arrived: (row: SqlRow, name: string) => boolean,
-  statements: (name: string, held: SqlValue[]) => SqlStatement[],
+  statements: (name: string, isHeld: SqlValue[]) => SqlStatement[],
 ): Promise<{ row: SqlRow; written: SqlRow[][] }> {
-  const startedAt = Date.now();
+  const isHeld = held(claim, now);
   const { jobId, locale, epoch } = claim;
   const body = JSON.stringify(content);
   const name = await sha256(body);
   const isDone = (row: SqlRow): boolean => row.epoch === epoch && arrived(row, name);
 
-  const [[before] = [], isHeld = []] = await db.batch([
+  const [[before] = [], mine = []] = await db.batch([
     claimRow(jobId, locale),
-    { sql: `SELECT 1 FROM job_locales WHERE ${HELD}`, params: held(claim, now) },
+    { sql: `SELECT 1 FROM job_locales WHERE ${HELD}`, params: isHeld },
   ]);
   if (before && isDone(before)) return { row: before, written: [] };
-  if (isHeld.length === 0) throw new ClaimLostError(claim);
+  if (mine.length === 0) throw new ClaimLostError(claim);
 
   await files.put(localePath(jobId, locale, name), body);
-  const written = await db.batch([...statements(name, held(claim, now + Date.now() - startedAt)), claimRow(jobId, locale)]);
+  const written = await db.batch([...statements(name, isHeld), claimRow(jobId, locale)]);
   const [after] = written.at(-1) ?? [];
   if (!after || (written[0]?.length === 0 && !isDone(after))) throw new ClaimLostError(claim);
   return { row: after, written };
