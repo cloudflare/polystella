@@ -26,7 +26,8 @@ export function providerErrorInfo(error: unknown): ProviderErrorInfo | undefined
   if (typeof error === "object" && error !== null && "providerError" in error && isProviderErrorInfo(error.providerError)) {
     return error.providerError;
   }
-  return isPermanentProviderError(error) ? { kind: "refused" } : undefined;
+  if (isPermanentProviderError(error)) return { kind: "refused" };
+  return error instanceof Error && error.name === "ProviderTimeoutError" ? { kind: "down" } : undefined;
 }
 
 function isProviderErrorInfo(value: unknown): value is ProviderErrorInfo {

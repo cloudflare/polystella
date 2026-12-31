@@ -40,6 +40,8 @@ export interface StreamFormat {
   isUnavailable?(error: unknown): boolean;
   /** The provider's own code in a reported error. */
   readError(error: unknown): ReportedError;
+  /** The provider's own code in what a broken stream throws, for a provider that reports errors that way. */
+  readThrown?(error: unknown): ReportedError;
 }
 
 // Usage frames and [DONE] usually follow the finish reason at once; a reply without usage is still complete.
@@ -137,7 +139,9 @@ export async function collectStream(
           throw controller.signal.reason;
         }
         if (finishReason !== undefined) break;
-        throw new Error(earlyEndMessage(modelId, provider), { cause: error });
+        const failure = new Error(earlyEndMessage(modelId, provider), { cause: error });
+        const reported = format.readThrown?.(error);
+        throw reported?.code === undefined ? failure : withReplyError(failure, reported);
       }
       if (next.done) {
         parser.end(decoder.decode());

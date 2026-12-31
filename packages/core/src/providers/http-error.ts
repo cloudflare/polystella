@@ -70,11 +70,11 @@ function kindOfStatus(status: number): ProviderErrorKind {
 /** `Retry-After` in milliseconds, from seconds or an HTTP date; a date in the past is 0. */
 function readRetryAfter(value: string | null): number | undefined {
   if (value === null) return undefined;
-  // `Date.parse` reads almost anything, such as "-5", so only the HTTP date forms get there.
+  // `Date.parse` reads almost anything, such as "-5", so only the HTTP date forms get there. The oldest one, asctime, has no "GMT".
   const ms = /^\d+$/.test(value)
     ? Number(value) * 1000
-    : /^[A-Za-z]+, .+ GMT$/.test(value)
-      ? Math.max(0, Date.parse(value) - Date.now())
+    : /^[A-Za-z]+(?:, .+ GMT| [A-Za-z]+ .+ \d{4})$/.test(value)
+      ? Math.max(0, Date.parse(value.endsWith("GMT") ? value : `${value} GMT`) - Date.now())
       : Number.NaN;
   return Number.isSafeInteger(ms) ? ms : undefined;
 }

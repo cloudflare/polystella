@@ -171,7 +171,8 @@ try {
   can't be used.
 
 A custom translator gives the same data by setting `providerError` on
-what it throws. A `PermanentProviderError` without it is `refused`.
+what it throws. Without it, a `PermanentProviderError` is `refused` and
+a `ProviderTimeoutError` is `down`.
 
 ```ts
 import type { ProviderErrorInfo } from "@cloudflare/polystella-core";

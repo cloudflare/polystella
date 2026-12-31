@@ -184,6 +184,7 @@ const CHAT_STREAM: StreamFormat = {
     return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage === undefined ? {} : { usage }) };
   },
   readError: reportedError,
+  readThrown: bindingError,
 };
 
 function createInput(
