@@ -3,7 +3,7 @@ import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches 
 import { withCheckpoints, type CheckpointOptions, type Checkpoints } from "./checkpoint.js";
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
-import { isDeadlineExceededError, withDeadline, type Deadline } from "./deadline.js";
+import { isDeadlineExceededError, type Deadline } from "./deadline.js";
 import { checkGlossaryOutput, prose, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
@@ -98,11 +98,9 @@ export async function translateSegments({
     options.segments.map(({ id, text, markup, context, headingPath }) => [id, text, markup, context, headingPath]),
     options.groups?.map((group) => group.length),
   ];
-  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer }, options, input, (hooks, checkpoints) => {
-    const hooked = { ...options, ...hooks };
-    const run = (running: Deadline | undefined) => translateSegmentsUntil(running, hooked, checkpoints);
-    return withDeadline(deadline, hooked.signal, run, checkpoints?.replaying);
-  });
+  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer, deadline }, options, input, (hooks, running, checkpoints) =>
+    translateSegmentsUntil(running, { ...options, ...hooks }, checkpoints),
+  );
 }
 
 async function translateSegmentsUntil(

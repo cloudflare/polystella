@@ -793,7 +793,8 @@ the CLIs.
 - A provider error whose retry the deadline cuts off gives
   `DEADLINE_EXCEEDED` alone; its attempt event has the error.
 - It doesn't pass while a [checkpoint](#checkpoints)'s saved answers are
-  taken, so a passed one still returns what was accepted.
+  taken, so a passed one still returns what was accepted, also when the
+  last saved call ended in a permanent error.
 
 <a id="checkpoints"></a>
 

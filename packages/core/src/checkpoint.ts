@@ -1,6 +1,7 @@
-import pRetry from "p-retry";
+import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import type { CatalogTranslationOptions } from "./catalog/translate.js";
+import { withDeadline, type Deadline } from "./deadline.js";
 import { IncompleteReplyError, isIncompleteReplyError } from "./incomplete-reply.js";
 import { confirmsModelUnavailable, ModelUnavailableError } from "./model-unavailable.js";
 import { providerErrorInfo, withProviderError, type ProviderErrorInfo } from "./provider-error.js";
@@ -21,8 +22,8 @@ export interface CheckpointOptions {
   /**
    * Called before each provider call and after each answer, and waited for: the call goes out only once a save is done.
    * To stop, throw from it. No other call is made, no retry delay is waited for, and the translation throws that error
-   * as it is, also with `partialResults`. To stop before a call, throw without saving, since the checkpoint already
-   * names the call as `unanswered`. With it, or with `continueFrom`, a provider failure's reason is in Core's own
+   * as it is, also with `partialResults`. To stop before a call, save the checkpoint without `unanswered` and then throw:
+   * that call never starts, so it must not look lost. With it, or with `continueFrom`, a provider failure's reason is in Core's own
    * words, because a checkpoint never holds the provider's.
    */
   onCheckpoint?: ((checkpoint: TranslationCheckpoint) => void | Promise<void>) | undefined;
@@ -75,6 +76,8 @@ export interface EndedCall extends CheckpointCall {
 /** What Core needs to know about a failed call to go on as it did then. */
 export interface CheckpointFailure {
   type: (typeof FAILURE_TYPES)[number];
+  /** The translator can't be asked again after it, as after an error that isn't about the network. */
+  noRetry?: true | undefined;
   /** In Core's own words. */
   message: string;
   modelUnavailable?: true | undefined;
@@ -93,7 +96,7 @@ export class CheckpointError extends Error {
 }
 
 const VERSION = 1;
-const FAILURE_TYPES = ["permanent", "output-exhausted", "incomplete-reply", "type-error", "other"] as const;
+const FAILURE_TYPES = ["permanent", "output-exhausted", "incomplete-reply", "other"] as const;
 const TOKEN_COUNTS = ["inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens"] as const;
 type TokenCount = (typeof TOKEN_COUNTS)[number];
 
@@ -145,14 +148,16 @@ type FingerprintedOptions = Pick<
 > &
   Pick<TranslateSegmentsOptions, "promptInstruction">;
 
-/** Runs `run`, with checkpoints when the caller asked for them. `hooks` replace the caller's own options then. */
+/** Runs `run` until `deadline`, with checkpoints when the caller asked for them. `hooks` replace the caller's own options then. */
 export async function withCheckpoints<T>(
-  { onCheckpoint, continueFrom, countLostAnswer = true }: CheckpointOptions,
+  { onCheckpoint, continueFrom, countLostAnswer = true, deadline }: CheckpointOptions & { deadline?: number | undefined },
   options: FingerprintedOptions & Hooks,
   input: unknown,
-  run: (hooks: Hooks, checkpoints: Checkpoints | undefined) => Promise<T>,
+  run: (hooks: Hooks, running: Deadline | undefined, checkpoints: Checkpoints | undefined) => Promise<T>,
 ): Promise<T> {
-  if (onCheckpoint === undefined && continueFrom === undefined) return run({}, undefined);
+  if (onCheckpoint === undefined && continueFrom === undefined) {
+    return withDeadline(deadline, options.signal, (running) => run({}, running, undefined));
+  }
   const fingerprint = await fingerprintOf(options, input);
   const calls: EndedCall[] = [];
   const findings: TranslationFinding[][] = [];
@@ -169,22 +174,24 @@ export async function withCheckpoints<T>(
     stop.abort(error);
     return stop.signal.reason;
   };
-  // Position in `calls`. A lost call that didn't count is passed over, so the same request takes what came after it.
-  const firstFrom = (index: number): number => (calls[index]?.lost === "not-counted" ? firstFrom(index + 1) : index);
-  let takenCalls = firstFrom(0);
+  let takenCalls = 0;
+  // A lost call that didn't count is passed over, so the same request takes what came after it.
+  const nextSaved = (index = takenCalls): number => (calls[index]?.lost === "not-counted" ? nextSaved(index + 1) : index);
+  let running: Deadline | undefined;
   let takenFindings = 0;
   let replayed = false;
   let current: CheckpointCall = { modelId: "", segmentIds: [] };
 
   const save = async (unanswered?: CheckpointCall): Promise<void> => {
     try {
-      await onCheckpoint?.({
+      const checkpoint: TranslationCheckpoint = {
         version: VERSION,
         input: fingerprint,
-        calls: [...calls],
-        findings: [...findings],
+        calls,
+        findings,
         ...(unanswered === undefined ? {} : { unanswered }),
-      });
+      };
+      await onCheckpoint?.(structuredClone(checkpoint));
     } catch (error) {
       throw stopWith(error);
     }
@@ -195,17 +202,24 @@ export async function withCheckpoints<T>(
     await save();
   };
   const checkpoints: Checkpoints = {
-    replaying: () => takenCalls < calls.length,
+    replaying: () => nextSaved() < calls.length,
     replayed: () => replayed,
     async next(modelId, segments, signal) {
       const segmentIds = segments.map(({ id }) => id);
-      const saved = calls[takenCalls];
+      const position = nextSaved();
+      const isThisRequest = (call: EndedCall) =>
+        call.modelId === modelId &&
+        call.segmentIds.length === segmentIds.length &&
+        call.segmentIds.every((id, index) => id === segmentIds[index]);
+      if (!calls.slice(takenCalls, position + 1).every(isThisRequest)) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+      takenCalls = position;
+      const saved = calls[position];
       if (saved !== undefined) {
-        const same = saved.segmentIds.length === segmentIds.length && saved.segmentIds.every((id, index) => id === segmentIds[index]);
-        if (!same || saved.modelId !== modelId) throw stopWith(new CheckpointError(OTHER_REQUESTS));
-        takenCalls = firstFrom(takenCalls + 1);
+        takenCalls += 1;
         replayed = true;
         const { usage, translations, failure = LOST } = saved;
+        // Out of time, the caller wants what was accepted, which a permanent error that ended the translation would hide.
+        if (failure.type === "permanent" && running?.passed() === true) return { usage, answer: running.error };
         const answer =
           translations === undefined
             ? restoreFailure(failure, modelId)
@@ -216,6 +230,8 @@ export async function withCheckpoints<T>(
       replayed = false;
       current = { modelId, segmentIds };
       await save(current);
+      // Reads the clock: a save that blocked, such as a synchronous store, holds the deadline's timer back.
+      running?.passed();
       if (signal?.aborted === true) {
         // Cancelled or out of time while saving, so the call never starts and must not look lost.
         await save();
@@ -255,23 +271,28 @@ export async function withCheckpoints<T>(
     validator: runValidator,
   };
   const checkAllTaken = (): void => {
-    if (takenCalls < calls.length || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
+    if (checkpoints.replaying() || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
+  };
+  const runUntil = (until: Deadline | undefined): Promise<T> => {
+    running = until;
+    return run(hooks, until, checkpoints);
   };
   let result: T;
   try {
-    result = await run(hooks, checkpoints);
+    result = await withDeadline(deadline, hooks.signal, runUntil, checkpoints.replaying);
   } catch (error) {
     if (stop.signal.aborted) throw stop.signal.reason;
     if (signal?.aborted !== true) checkAllTaken();
     throw error;
   }
+  if (stop.signal.aborted) throw stop.signal.reason;
   checkAllTaken();
   return result;
 }
 
 /** Hash of everything that shapes the requests and Core's checks. */
 async function fingerprintOf(options: FingerprintedOptions, input: unknown): Promise<string> {
-  const data = JSON.stringify([
+  const data = [
     input,
     [options.translator, ...(options.fallbackTranslators ?? [])].map(({ modelId }) => modelId),
     options.maxRetries,
@@ -288,8 +309,12 @@ async function fingerprintOf(options: FingerprintedOptions, input: unknown): Pro
     options.maxPromptTokens,
     options.messageSyntax,
     options.maxSegmentsPerBatch,
-  ]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  ];
+  // JSON has no `Infinity`, and would write it like a limit that isn't set.
+  const text = JSON.stringify(data, (_key, value: unknown) =>
+    typeof value === "number" && !Number.isFinite(value) ? String(value) : value,
+  );
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -303,10 +328,12 @@ function savedFinding({ id, severity, message, rule }: TranslationFinding): Tran
 }
 
 /** Keeps how Core reacts to `error`, and never its text, which can quote the provider or a key. */
-async function describeFailure(error: unknown): Promise<CheckpointFailure> {
-  const providerError = savedProviderError(providerErrorInfo(error));
+async function describeFailure(thrown: unknown): Promise<CheckpointFailure> {
+  const error = thrown instanceof StopRetrying ? thrown.originalError : thrown;
+  const providerError = providerErrorInfo(error);
   const common = {
     message: describeInOwnWords(error, providerError),
+    ...((await isRetriable(thrown)) ? {} : { noRetry: true as const }),
     ...(confirmsModelUnavailable(error) ? { modelUnavailable: true as const } : {}),
     ...(providerError === undefined ? {} : { providerError }),
   };
@@ -321,10 +348,10 @@ async function describeFailure(error: unknown): Promise<CheckpointFailure> {
     };
   }
   if (isIncompleteReplyError(error)) return { type: "incomplete-reply", ...common };
-  return { type: (await isRetriable(error)) ? "other" : "type-error", ...common };
+  return { type: "other", ...common };
 }
 
-/** p-retry gives up on a `TypeError` that isn't about the network, and on a thrown value that isn't an error. Only it can tell. */
+/** p-retry gives up on its own `AbortError`, a `TypeError` that isn't about the network and a value that isn't an error. Only it can tell. */
 async function isRetriable(error: unknown): Promise<boolean> {
   let retriable = false;
   const probe = pRetry(() => Promise.reject(error), {
@@ -349,18 +376,6 @@ function describeInOwnWords(error: unknown, info: ProviderErrorInfo | undefined)
   return `[polystella] the provider call failed${details.length === 0 ? "" : ` (${details.join(", ")})`}`;
 }
 
-/** Only the documented fields, and only with usable values, since a custom translator sets them itself. */
-function savedProviderError(info: ProviderErrorInfo | undefined): ProviderErrorInfo | undefined {
-  if (info === undefined) return undefined;
-  const { kind, status, code, retryAfterMs } = info;
-  return {
-    kind,
-    ...(isCount(status) ? { status } : {}),
-    ...(typeof code === "string" ? { code } : {}),
-    ...(isCount(retryAfterMs) ? { retryAfterMs } : {}),
-  };
-}
-
 function restoreFailure(failure: CheckpointFailure, modelId: string): Error {
   const { type, message, maxTokens, segmentId, providerError } = failure;
   const options = failure.modelUnavailable === true ? { cause: new ModelUnavailableError(modelId) } : undefined;
@@ -371,10 +386,9 @@ function restoreFailure(failure: CheckpointFailure, modelId: string): Error {
         ? new OutputExhaustedError({ modelId, maxTokens, segmentId }, options)
         : type === "incomplete-reply"
           ? new IncompleteReplyError(message, options)
-          : type === "type-error"
-            ? new TypeError(message, options)
-            : new Error(message, options);
-  return providerError === undefined ? error : withProviderError(error, providerError);
+          : new Error(message, options);
+  if (providerError !== undefined) withProviderError(error, providerError);
+  return failure.noRetry === true ? new StopRetrying(error) : error;
 }
 
 function readCheckpoint(value: unknown, fingerprint: string): TranslationCheckpoint {
@@ -416,6 +430,7 @@ function isFailure(value: unknown): boolean {
     isRecord(value) &&
     FAILURE_TYPES.some((type) => type === value.type) &&
     isText(value.message) &&
+    isOptional(value.noRetry, (noRetry) => noRetry === true) &&
     isOptional(value.modelUnavailable, (unavailable) => unavailable === true) &&
     isOptional(value.maxTokens, isCount) &&
     isOptional(value.segmentId, isText) &&

@@ -348,7 +348,10 @@ try {
     partialResults: true,
     ...(saved === undefined ? {} : { continueFrom: saved }),
     onCheckpoint: async (checkpoint) => {
-      if (checkpoint.unanswered !== undefined && answers === 5) throw pause;
+      if (checkpoint.unanswered !== undefined && answers === 5) {
+        await store.save({ ...checkpoint, unanswered: undefined });
+        throw pause;
+      }
       await store.save(checkpoint);
       if (checkpoint.unanswered === undefined) answers += 1;
     },
@@ -367,9 +370,9 @@ batch keeps its place in the fallback chain and its limit of
 - **Stopping is immediate.** No other call starts and no retry delay is
   waited for. The translation throws what you threw, also with
   `partialResults`.
-- **Before a call, throw first and save later.** A checkpoint given
-  before a call names that call in `unanswered`. If you save it and then
-  stop, the call looks like one whose answer was lost.
+- **To stop before a call, save the checkpoint without `unanswered`.** A
+  checkpoint given before a call names that call there. If you save it as
+  it is and then stop, the call looks like one whose answer was lost.
 - **Lost answers.** A saved checkpoint with `unanswered` means that the
   process ended before the answer was saved. By default that call counts
   toward the limit. Pass `countLostAnswer: false` to make it again without
@@ -380,16 +383,18 @@ batch keeps its place in the fallback chain and its limit of
   their order, `maxRetries`, the glossary, contexts and instructions, and
   the limits on batches and prompts. `deadline`, `signal`, `logger`, retry
   delays, callbacks and `countLostAnswer` may change.
-- **Your `validator` can't be compared**, because it is a function. Its
-  findings are saved, so it never judges an answer twice, but if you
-  change it, the answers still to come are judged by the new one.
+- **Your `validator` can't be compared**, because it is a function. If
+  you change it, the answers still to come are judged by the new one. Its
+  findings are in the checkpoint before the next call, so an answer is
+  judged again only when the process ended before that save.
 - **A checkpoint that doesn't fit throws `CheckpointError`** before any
   provider call: a damaged one, one of an unknown version or of other
   input, or one that leads to other calls after an upgrade. You can still
   count its calls: `calls`, plus `unanswered` when it is set.
 - **To get what is finished without another call**, pass a `deadline` that
   has already passed, with `partialResults`. You get every accepted
-  translation, and the rest fails with `DEADLINE_EXCEEDED`.
+  translation, and the rest fails with `DEADLINE_EXCEEDED`. This also
+  works after a permanent error, which continuing otherwise throws again.
 - **Callbacks don't repeat.** `onBatchAttempt` and `onRetry` report only
   new calls. `outcomes` and `usage` cover all of them, each once.
 - `translateSegments` needs `concurrency` at 1, its default.
@@ -399,7 +404,9 @@ included, and your validator's findings, so store it as carefully as the
 translations. It never holds a key, a prompt or a provider's error text.
 That is why, with checkpoints, a provider failure's `reasons` are in
 Core's own words, such as "the provider call failed (busy, status 429)".
-Its codes and `providerError` stay the same.
+Its codes and `providerError` stay the same. Without `partialResults`, a
+`PermanentProviderError` and an `OutputExhaustedError` are thrown as
+such, and any other provider failure as a plain `Error`.
 
 ## AbortSignal
 

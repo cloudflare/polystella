@@ -4,7 +4,7 @@ import pRetry, { AbortError as StopRetrying } from "p-retry";
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "../batch.js";
 import { withCheckpoints, type CheckpointOptions, type Checkpoints } from "../checkpoint.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
-import { isDeadlineExceededError, withDeadline, type Deadline } from "../deadline.js";
+import { isDeadlineExceededError, type Deadline } from "../deadline.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import type { TokenUsage } from "../cost.js";
 import { checkGlossaryOutput } from "../glossary-check.js";
@@ -454,16 +454,12 @@ export async function translateCatalogEntries({
   onCheckpoint,
   continueFrom,
   countLostAnswer,
-  ...options
+  ...opts
 }: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
-  const maxPromptTokens = options.maxPromptTokens ?? (options.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
-  const opts = { ...options, maxPromptTokens };
   const input = opts.entries.map(({ key, source }) => [key, source, contextOf(opts.messageContext, key)]);
-  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer }, opts, input, (hooks, checkpoints) => {
-    const hooked = { ...opts, ...hooks };
-    const run = (running: Deadline | undefined) => translateCatalogEntriesUntil(running, hooked, checkpoints);
-    return withDeadline(deadline, hooked.signal, run, checkpoints?.replaying);
-  });
+  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer, deadline }, opts, input, (hooks, running, checkpoints) =>
+    translateCatalogEntriesUntil(running, { ...opts, ...hooks }, checkpoints),
+  );
 }
 
 function contextOf(hints: CatalogTranslationOptions["messageContext"], key: string): string | undefined {
@@ -510,7 +506,7 @@ async function translateCatalogEntriesUntil(
   });
   const promptTokens = (batch: Segment[]) =>
     estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, ...segmentRules(opts, batch, syntax) }));
-  const { maxPromptTokens } = opts;
+  const maxPromptTokens = opts.maxPromptTokens ?? (opts.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
   const packed = packUiStringBatches(segments, opts);
   const batches =
     maxPromptTokens === undefined
