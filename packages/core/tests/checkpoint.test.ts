@@ -561,6 +561,20 @@ describe("a checkpoint that doesn't fit", () => {
     await refused(documents({ maxRetries: 3, glossary, ...options }, chain), await made(), /another input or other options/);
   });
 
+  it("fits a glossary with the same terms in another order", async () => {
+    const terms = Object.entries({ page: { translation: "página" }, door: { translation: "porta" } });
+    const withTerms = (list: typeof terms) =>
+      documents({ glossary: { ...EMPTY_GLOSSARY, preferredTranslations: Object.fromEntries(list) } });
+    const world = providers(good);
+    const { last } = await process({ run: withTerms(terms) }, world.model, undefined, 2);
+    const calls = world.sent.length;
+    if (last === undefined) throw new Error("no checkpoint");
+    await withTerms(terms.toReversed())(world.model, { continueFrom: last, deadline: Date.now() - 1000 });
+    expect(world.sent).toHaveLength(calls);
+    const other = [...terms.slice(1), ["page", { translation: "folha" }] as (typeof terms)[number]];
+    await refused(withTerms(other), last, /another input or other options/);
+  });
+
   it("is refused by the other kind of translation", async () => {
     await refused(catalog({}), await made(), /another input or other options/);
   });

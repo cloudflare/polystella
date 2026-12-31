@@ -374,9 +374,13 @@ batch keeps its place in the fallback chain and its limit of
   checkpoint given before a call names that call there. If you save it as
   it is and then stop, the call looks like one whose answer was lost.
 - **Lost answers.** A saved checkpoint with `unanswered` means that the
-  process ended before the answer was saved. By default that call counts
-  toward the limit. Pass `countLostAnswer: false` to make it again without
-  counting it; the outcomes and `usage` then leave the lost call out.
+  call was about to start and its answer was never saved: the process
+  ended, or `deadline` or `signal` cut the call off. By default that call
+  counts toward the limit, so with `maxRetries` at 0, its default, that
+  batch fails when you go on. If a deadline ends your turns, raise
+  `maxRetries` or pass `countLostAnswer: false` to make the call again
+  without counting it; the outcomes and `usage` then leave the lost call
+  out.
   Either way it stays in `calls`, with `lost` set to `"counted"` or
   `"not-counted"`, so you can see whether you made that exception before.
 - **What must stay the same:** the input, the languages, the models and
@@ -386,9 +390,11 @@ batch keeps its place in the fallback chain and its limit of
   one another way. `deadline`, `signal`, `logger`, retry
   delays, callbacks and `countLostAnswer` may change.
 - **Your `validator` can't be compared**, because it is a function. If
-  you change it, the answers still to come are judged by the new one. Its
-  findings are in the checkpoint before the next call, so an answer is
-  judged again only when the process ended before that save.
+  you change, add or leave it out, saved findings stay and the new one
+  judges only the answers still to come. Findings are in the checkpoint
+  before the next call, and in one last checkpoint at the end. An answer
+  is judged again only when the process ended before that save, or when
+  it was judged after the `deadline` had passed.
 - **A checkpoint that doesn't fit throws `CheckpointError`** before any
   provider call: a damaged one, one of an unknown version or of other
   input, or one that leads to other calls after an upgrade. You can still
@@ -403,7 +409,9 @@ batch keeps its place in the fallback chain and its limit of
 
 A checkpoint is plain JSON. It holds translated text, rejected answers
 included, and your validator's findings, so store it as carefully as the
-translations. It never holds a key, a prompt or a provider's error text.
+translations. Core trusts what it says: whoever can change a stored
+checkpoint can change the translation. It never holds a key, a prompt or
+a provider's error text.
 That is why, with checkpoints, a provider failure's `reasons` are in
 Core's own words, such as "the provider call failed (busy, status 429)".
 Its codes and `providerError` stay the same. Without `partialResults`, a

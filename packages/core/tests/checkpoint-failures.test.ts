@@ -277,6 +277,31 @@ describe("random answers", () => {
     }
   }, 60_000);
 
+  it("continued from the last checkpoint, ends the same without asking the validator or the provider again", async () => {
+    const blockAll: TranslationValidator = ({ translations }) =>
+      translations.map(({ segment: { id } }) => ({ id, severity: "blocking" as const, message: "changed my mind" }));
+    let judged = 0;
+    for (const seed of SEEDS) {
+      const { run, validator, partialResults } = randomSetup(seed);
+      if (validator === undefined) continue;
+      const expected = await turn(run, providers(chaos(seed)).model);
+      const continueFrom = expected.seen.at(-1);
+      judged += continueFrom?.findings.length ?? 0;
+      const world = providers(good);
+      const again = await turn((model, extra) => run(model, { ...extra, validator: blockAll }), world.model, continueFrom);
+      const label = `seed ${seed}`;
+      expect(world.sent, label).toEqual([]);
+      expect(again.seen, label).toEqual([]);
+      if (expected.result === undefined) expect(described(again.error), label).toEqual(described(expected.error));
+      else expect(shown(again.result as Result), label).toEqual(shown(expected.result));
+      if (expected.result === undefined || !partialResults) continue;
+      const read = await run(world.model, { continueFrom, validator: blockAll, deadline: Date.now() - 1000 });
+      expect(world.sent, label).toEqual([]);
+      expect(read.translations, label).toEqual(expected.result.translations);
+    }
+    expect(judged).toBeGreaterThan(200);
+  }, 60_000);
+
   it("after a passed deadline, returns exactly what was accepted at any checkpoint, without a call", async () => {
     for (const seed of SEEDS) {
       const { run, validator, id, partialResults } = randomSetup(seed);
@@ -480,7 +505,8 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     expect(calls).toBe(2);
     for (const checkpoint of whole.seen.slice(1))
       for (const countLostAnswer of [true, false]) {
-        const again = { continueFrom: checkpoint, countLostAnswer };
+        // Without its verdicts, so the validator is asked while calls are left.
+        const again = { continueFrom: { ...checkpoint, findings: [] }, countLostAnswer };
         await expect(path()(world.model, { ...again, validator: throwing })).rejects.toBe(broken);
         await expect(path()(world.model, { ...again, validator: wrongFinding })).rejects.toThrow("which it was not given");
       }
@@ -570,6 +596,70 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     const { last } = await turn(path(), world.model);
     await expect(path()(world.model, { continueFrom: last })).rejects.toBeInstanceOf(PermanentProviderError);
     expect(world.sent).toHaveLength(1);
+  });
+});
+
+describe("a validator that comes, goes or is cut short", () => {
+  /** Call 1 leaves the first text wrong, and call 2 corrects it. */
+  const oneWrong = ({ n, segments: asked }: Asked) =>
+    markerReply(asked.map(({ id, text }, index) => [id, n === 1 && index === 0 ? text.replace("{{name}}", "") : `PT:${text}`]));
+
+  it.each(PATHS)("left out, keeps the verdicts it gave: %s", async (_path, path) => {
+    const advice: TranslationValidator = ({ translations }) =>
+      translations.map(({ segment: { id } }) => ({ id, severity: "advisory" as const, message: "a bit long" }));
+    const whole = providers(oneWrong);
+    const { result: expected, seen } = await turn((model, extra) => path()(model, { ...extra, validator: advice }), whole.model);
+    expect(whole.sent).toHaveLength(2);
+    expect(seen).toHaveLength(5);
+    const beforeCall2 = { ...seen[2], unanswered: undefined } as TranslationCheckpoint;
+    const world = providers(good);
+    const { result } = await turn(path(), world.model, beforeCall2);
+    expect(world.sent).toEqual(whole.sent.slice(1));
+    expect(result?.translations).toEqual(expected?.translations);
+    const advised = [...(result?.outcomes?.values() ?? [])].filter(({ findings }) => findings !== undefined);
+    expect(advised).toHaveLength((result?.outcomes?.size ?? 0) - 1);
+    const last = await turn(path(), world.model, seen.at(-1));
+    expect(last.result?.outcomes).toEqual(expected?.outcomes);
+  });
+
+  it.each(PATHS)("added, judges only the answers still to come: %s", async (_path, path) => {
+    const { seen } = await turn(path(), providers(oneWrong).model);
+    const beforeCall2 = { ...seen[2], unanswered: undefined } as TranslationCheckpoint;
+    const judged: string[] = [];
+    const recording: TranslationValidator = ({ translations }) => {
+      judged.push(...translations.map(({ segment: { id } }) => id));
+      return [];
+    };
+    const world = providers(good);
+    const { result } = await turn((model, extra) => path()(model, { ...extra, validator: recording }), world.model, beforeCall2);
+    expect(world.sent).toHaveLength(1);
+    expect(judged).toHaveLength(1);
+    expect(result?.translations?.size).toBe(result?.outcomes?.size);
+  });
+
+  it("judges the rest later when the deadline cut a document between two batches", async () => {
+    const judged: string[] = [];
+    const recording: TranslationValidator = ({ translations }) => {
+      judged.push(...translations.map(({ segment: { id } }) => id));
+      return [];
+    };
+    const run = plain({ validator: recording, inputTokenBudget: 25 });
+    const world = providers(good);
+    const slow = (modelId: string): Translator => ({
+      modelId,
+      translate: (...args) =>
+        world.sent.length === 0
+          ? world.model(modelId).translate(...args)
+          : new Promise((resolve) => setTimeout(() => resolve("late"), 200)),
+    });
+    const first = await turn(run, slow, undefined, undefined, { deadline: Date.now() + 60 });
+    const early = judged.splice(0);
+    expect(early.length).toBeGreaterThan(0);
+    expect(early.length).toBeLessThan(PLAIN.length);
+    expect(first.last?.findings).toEqual([]);
+    const { result } = await turn(run, world.model, first.last, undefined, { countLostAnswer: false });
+    expect(judged.toSorted()).toEqual(PLAIN.map(({ id }) => id));
+    expect(result?.translations?.size).toBe(PLAIN.length);
   });
 });
 

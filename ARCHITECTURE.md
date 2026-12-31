@@ -811,8 +811,10 @@ nothing changes.
   fallback chain, splits and corrections follow from them.
 - That works because a translation depends only on its input, options and
   answers. Anything else that changes a request or a check would break
-  it, so the validator's findings are saved too, and requests go one
-  after another.
+  it, so the validator's findings are saved too, one list per check, also
+  without a validator, and requests go one after another. Findings from
+  after the deadline are not saved: that check may have seen only part of
+  the answers, and the rest would then pass unjudged.
 - A saved answer costs no retry delay, and the caller's `onBatchAttempt`
   and `onRetry` don't see it. The attempt ledger does.
 - A checkpoint is refused with `CheckpointError` before any provider call

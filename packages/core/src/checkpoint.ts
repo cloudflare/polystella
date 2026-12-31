@@ -21,6 +21,7 @@ import { runTranslationValidator, type TranslationFinding, type TranslationValid
 export interface CheckpointOptions {
   /**
    * Called before each provider call and after each answer, and waited for: the call goes out only once a save is done.
+   * Called once more at the end when a `validator` judged the last answer, so that its verdict is kept too.
    * To stop, throw from it. No other call is made, no retry delay is waited for, and the translation throws that error
    * as it is, also with `partialResults`. To stop before a call, save the checkpoint without `unanswered` and then throw:
    * that call never starts, so it must not look lost. With it, or with `continueFrom`, a provider failure's reason is in Core's own
@@ -183,6 +184,7 @@ export async function withCheckpoints<T>(
   let running: Deadline | undefined;
   let takenFindings = 0;
   let validatorFailed = false;
+  let unsavedFindings = false;
   let replayed = false;
   let current: CheckpointCall = { modelId: "", segmentIds: [] };
 
@@ -196,6 +198,7 @@ export async function withCheckpoints<T>(
         ...(unanswered === undefined ? {} : { unanswered }),
       };
       await onCheckpoint?.(structuredClone(checkpoint));
+      unsavedFindings = false;
     } catch (error) {
       throw stopWith(error);
     }
@@ -254,25 +257,29 @@ export async function withCheckpoints<T>(
   };
 
   const { signal, onRetry, onBatchAttempt, validator } = options;
-  const runValidator: TranslationValidator | undefined =
-    validator &&
-    (async (checked) => {
-      const saved = findings[takenFindings];
-      if (saved !== undefined) {
-        const ids = new Set(checked.translations.map(({ segment }) => segment.id));
-        if (saved.some(({ id }) => !ids.has(id))) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+  // Runs without a validator too, so that one added or left out later changes no verdict already saved.
+  const runValidator: TranslationValidator = async (checked) => {
+    const saved = findings[takenFindings];
+    if (saved !== undefined) {
+      const ids = new Set(checked.translations.map(({ segment }) => segment.id));
+      if (saved.some(({ id }) => !ids.has(id))) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+    }
+    // The same answer can be judged differently the next time, which would undo what was accepted, so it is judged once.
+    // Once out of time, only part of the answers may be here. A saved verdict would then let the others through unjudged.
+    const inTime = running?.passed() !== true;
+    try {
+      const found = saved ?? (await runTranslationValidator(validator ?? (() => []), checked)).map(savedFinding);
+      if (saved === undefined && inTime) {
+        findings.push(found);
+        unsavedFindings = validator !== undefined;
       }
-      // The same answer can be judged differently the next time, which would undo what was accepted, so it is judged once.
-      try {
-        const found = saved ?? (await runTranslationValidator(validator, checked)).map(savedFinding);
-        if (saved === undefined) findings.push(found);
-        takenFindings += 1;
-        return found;
-      } catch (error) {
-        validatorFailed = true;
-        throw error;
-      }
-    });
+      takenFindings += 1;
+      return found;
+    } catch (error) {
+      validatorFailed = true;
+      throw error;
+    }
+  };
   const hooks: Hooks = {
     signal: signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]),
     onRetry: onRetry && ((event) => (replayed ? undefined : onRetry(event))),
@@ -286,6 +293,10 @@ export async function withCheckpoints<T>(
     const leftCalls = running?.passed() === true ? checkpoints.replaying() : takenCalls < calls.length;
     if (leftCalls || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
   };
+  const finish = async (): Promise<void> => {
+    checkAllTaken();
+    if (unsavedFindings && !validatorFailed) await save();
+  };
   const runUntil = (until: Deadline | undefined): Promise<T> => {
     running = until;
     return run(hooks, until, checkpoints);
@@ -295,11 +306,11 @@ export async function withCheckpoints<T>(
     result = await withDeadline(deadline, hooks.signal, runUntil, checkpoints.replaying);
   } catch (error) {
     if (stopped !== undefined) throw stopped.error;
-    if (signal?.aborted !== true) checkAllTaken();
+    if (signal?.aborted !== true) await finish();
     throw error;
   }
   if (stopped !== undefined) throw stopped.error;
-  checkAllTaken();
+  await finish();
   return result;
 }
 
@@ -323,10 +334,12 @@ async function fingerprintOf(options: FingerprintedOptions, input: unknown): Pro
     options.messageSyntax,
     options.maxSegmentsPerBatch,
   ];
-  // JSON has no `Infinity`, and would write it like a limit that isn't set.
-  const text = JSON.stringify(data, (_key, value: unknown) =>
-    typeof value === "number" && !Number.isFinite(value) ? String(value) : value,
-  );
+  const text = JSON.stringify(data, (_key, value: unknown) => {
+    // JSON has no `Infinity`, and would write it like a limit that isn't set.
+    if (typeof value === "number" && !Number.isFinite(value)) return String(value);
+    // An equal glossary can be built with its terms in another order.
+    return isRecord(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+  });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
