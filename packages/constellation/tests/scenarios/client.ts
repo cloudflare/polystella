@@ -16,6 +16,8 @@ export interface ClientHost {
   createConstellation: typeof createConstellation;
   storage(): { db: SqlDatabase; snapshots: SnapshotStore };
   loadClient(): Promise<GeneratedClient>;
+  /** The client of `listing503(openapi.json)`. */
+  loadClientListing503(): Promise<GeneratedClient>;
 }
 
 const ORIGIN = "https://constellation.test";
@@ -24,18 +26,20 @@ const KEY_HEADER = "Idempotency-Key";
 export function defineClientScenario(host: ClientHost, runtime: string): void {
   let createClient: CreateClient;
   let ApiError: GeneratedClient["ApiError"];
+  let listed503: GeneratedClient;
 
   beforeAll(async () => {
     ({ createClient, ApiError } = await host.loadClient());
+    listed503 = await host.loadClientListing503();
   });
 
   /** The error of a call that must be refused. */
-  async function refusal(call: Promise<unknown>) {
+  async function refusal(call: Promise<unknown>, type = ApiError) {
     const error: unknown = await call.then(
       () => expect.fail("the call wasn't refused"),
       (reason: unknown) => reason,
     );
-    if (!(error instanceof ApiError)) throw error;
+    if (!(error instanceof type)) throw error;
     return { status: error.status, message: error.message, headers: error.response.headers, details: error.details };
   }
 
@@ -80,7 +84,7 @@ export function defineClientScenario(host: ClientHost, runtime: string): void {
         return (await response.json()) as { drafts: unknown[]; key: { secret: string } };
       };
       const items: Entity[] = [
-        { kind: "project", value: project("blog", ["de-DE"]) },
+        { kind: "project", value: project("blog", ["de-DE", "fr-FR"]) },
         { kind: "dnt", value: { id: "d", scope: { project: "blog", source: "all", locale: "global" }, term: "PolyStella" } },
       ];
       const { drafts } = await post("/api/drafts", { items: items.map((after) => ({ after, base: null })) });
@@ -129,6 +133,33 @@ export function defineClientScenario(host: ClientHost, runtime: string): void {
       const unknown = await refusal(signedOut.translate({ content: "Goodbye", targetLocales: ["de-DE"] }));
       expect(unknown.status).toBe(401);
       expect(unknown.details).toMatchObject({ requestId: unknown.headers.get("x-request-id") });
+    });
+
+    it("throws a translation where no text succeeded, with each language's reasons, after one request", async () => {
+      let requests = 0;
+      const counted = createClient({
+        baseUrl: ORIGIN,
+        token: key,
+        fetch: (input, init) => {
+          requests++;
+          return fetchFromApp(input, init);
+        },
+      });
+      // The fake model loses both placeholders.
+      const content = { greeting: "Hello {{name}}", title: "Hello {{title}}" };
+      const failed = await refusal(counted.translate({ format: "catalog", content, targetLocales: ["de-DE", "fr-FR"] }));
+      const reasons = {
+        status: "failed",
+        errors: ["greeting", "title"].map((segment) => ({ code: "PLACEHOLDER_MISMATCH", segment, message: expect.any(String) })),
+      };
+      expect(failed.status).toBe(500);
+      expect(failed.details).toMatchObject({
+        code: "TRANSLATION_FAILED",
+        status: "failed",
+        requestId: failed.headers.get("x-request-id"),
+        results: { "de-DE": reasons, "fr-FR": reasons },
+      });
+      expect(requests).toBe(1);
     });
 
     it("sends Idempotency-Key as a per-call header, and lets the caller read the 409's Retry-After", async () => {
@@ -263,6 +294,47 @@ export function defineClientScenario(host: ClientHost, runtime: string): void {
       expect(got).toBe(controller.signal);
       controller.abort();
       await expect(call).rejects.toMatchObject({ name: "AbortError" });
+    });
+
+    // The server doesn't answer 503 yet, and openapi.json doesn't list it for translate.
+    const usage = { calls: 3, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0, complete: false };
+    const failedLocale = {
+      status: "failed",
+      modelsUsed: [],
+      warnings: [],
+      errors: [{ code: "PROVIDER_ERROR", message: "m", segment: "1" }],
+      usage,
+      cache: { hits: 0, misses: 1, bypassed: 0 },
+    };
+    it.each([
+      ["a refusal", { error: "Busy. Try again later", code: "A_LATER_CODE", requestId: "r", retryAfterSeconds: 7 }],
+      [
+        "a failed translation",
+        {
+          error: "Nothing could be translated",
+          code: "A_LATER_CODE",
+          requestId: "r",
+          retryAfterSeconds: 7,
+          status: "failed",
+          results: { "de-DE": failedLocale },
+          usage,
+        },
+      ],
+    ])("lets the caller read %s answered with a listed 503 and Retry-After, after one request", async (_shape, body) => {
+      let requests = 0;
+      const client = listed503.createClient({
+        baseUrl: ORIGIN,
+        fetch: async () => {
+          requests++;
+          return Response.json(body, { status: 503, headers: { "retry-after": "7" } });
+        },
+      });
+      const failed = await refusal(client.translate(translation), listed503.ApiError);
+      expect(failed.status).toBe(503);
+      expect(failed.message).toBe(body.error);
+      expect(failed.details).toEqual(body);
+      expect(failed.headers.get("retry-after")).toBe("7");
+      expect(requests).toBe(1);
     });
 
     it("keeps codes and fields it doesn't know", async () => {

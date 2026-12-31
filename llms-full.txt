@@ -677,6 +677,26 @@ pnpm --filter @cloudflare/polystella-constellation generate:client openapi.json 
 - Forge (`@cloudflare/forge`) is pinned to an exact version. After it runs, the script changes `_/transport.ts`: `token` is optional (given, it is sent as a Bearer token; left out, there's no `Authorization` header and the host's `fetch` or cookies sign in; empty is refused), and `HeadersInit`, which Node's types don't declare, is written as `RequestInit["headers"]`. It fails, naming the text, when the file isn't what `TRANSPORT_CHANGES` expects: after a Forge upgrade, read the new file and update or remove each change.
 - It fails on `format: date-time` or `date` in a document, because Forge types them as `Temporal`, which Node 24 doesn't have. Keep dates plain strings.
 - Using the client: `baseUrl` must be absolute (`location.origin` in a browser). Forge leaves out header parameters, so send `Idempotency-Key` as a per-call header. A refusal is an `ApiError`: `Retry-After` is in `error.response.headers`, and `error.details` is the parsed body only for a status the document lists, otherwise text.
+- The client never repeats a request. `error.details` is `unknown`, so narrow it before reading a failed one:
+
+```ts
+import { ApiError, type TranslationFailed } from "./client/index.js"; // the generated folder
+
+if (error instanceof ApiError) {
+  const retryAfter = error.response.headers.get("retry-after"); // null unless the answer has one
+  const body = error.details; // text for a status the document doesn't list
+  if (typeof body === "object" && body !== null) {
+    if ("results" in body && typeof body.results === "object" && body.results !== null) {
+      // A translation that ran and failed: the reason for each language and text.
+      const { code, results } = body as TranslationFailed;
+    } else if ("code" in body && typeof body.code === "string") {
+      // Refused. Codes are open, so handle ones you don't know.
+      const code = body.code;
+    }
+  }
+}
+```
+
 - Tests: [`client.test.ts`](./tests/client.test.ts) and [`tests/workerd/client.test.ts`](../../tests/workerd/client.test.ts) run [`tests/scenarios/client.ts`](./tests/scenarios/client.ts) against a real app, and [`client-generation.test.ts`](./tests/client-generation.test.ts) covers the script and type-checks the client for Node, workerd and browsers. The workerd tests run with Node compatibility on, so [`check-workerd-portability.mjs`](../../scripts/check-workerd-portability.mjs) also calls the app through the client in a Worker without it.
 
 ## Local rules

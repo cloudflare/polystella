@@ -12,6 +12,7 @@ defineClientScenario(
     createConstellation: conforming(createConstellation),
     storage: () => ({ db: d1(env.DB), snapshots: r2(env.SNAPSHOTS) }),
     loadClient: () => import("generated-constellation-client"),
+    loadClientListing503: () => import("generated-constellation-client-503"),
   },
   "in workerd",
 );

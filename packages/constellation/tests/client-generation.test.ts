@@ -164,13 +164,29 @@ describe("the changes to Forge's transport.ts", () => {
 describe("the client's types", () => {
   /** What the client's users write, with mistakes the compiler has to see. */
   const USAGE = `
-import { ApiError, createClient, type TranslateRequest, type TranslateResponse, type TranslationProblem } from "./client/index.js";
+import { ApiError, createClient, type TranslateRequest, type TranslateResponse, type TranslationFailed, type TranslationProblem } from "./client/index.js";
 import type { CreateClient } from "./client-types.js";
 
 export const asTested: CreateClient = createClient;
 // The API adds codes, so the types must take one that isn't known yet.
 export const laterProblem: TranslationProblem["code"] = "A_LATER_CODE";
 export const laterRefusal: TranslateResponse["code"] = "A_LATER_CODE";
+
+// How the package guide reads a failed request.
+export function read(error: unknown): (string | null | undefined)[] {
+  if (!(error instanceof ApiError)) return [];
+  const retryAfter = error.response.headers.get("retry-after");
+  const body = error.details;
+  if (typeof body === "object" && body !== null) {
+    if ("results" in body && typeof body.results === "object" && body.results !== null) {
+      const { code, results } = body as TranslationFailed;
+      return [retryAfter, code, ...Object.values(results).flatMap((result) => result.errors.map((problem) => problem.segment))];
+    } else if ("code" in body && typeof body.code === "string") {
+      return [retryAfter, body.code];
+    }
+  }
+  return [retryAfter];
+}
 
 export async function use(fetcher: typeof fetch, signal: AbortSignal): Promise<string | null | undefined> {
   const client = createClient({ baseUrl: "https://constellation.test", fetch: fetcher });
