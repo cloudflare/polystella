@@ -27,6 +27,11 @@ failsFor("requests to another origin")("a redirect to another origin fails the t
   await page.evaluate(() => fetch("/leaves").catch(() => {}));
 });
 
+failsFor("requests to another origin")("a WebSocket to another origin fails the test", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => new Promise((resolve) => new WebSocket("wss://elsewhere.invalid/").addEventListener("close", resolve)));
+});
+
 failsFor("errors thrown in the browser")("an error in the browser fails the test", async ({ page }) => {
   await page.goto("/");
   const thrown = page.waitForEvent("pageerror");
