@@ -1,7 +1,7 @@
 import { getEventListeners } from "node:events";
 
 import { parseGlossaryBundle } from "@cloudflare/polystella-core";
-import { createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
+import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildBundle, buildDefaultLocales } from "../src/index.js";
@@ -88,13 +88,37 @@ describe("a provider call", () => {
     const outcomes: unknown[] = [];
     const enter = async () => (outcome?: unknown) => void outcomes.push(outcome);
     const scope = { enter, lastCallAt: Infinity, calls: [] as { error?: string | undefined; modelId: string }[], refused: new Map() };
-    for (const message of ["3021: Rate limited", "3040: Capacity temporarily exceeded", "5004: Invalid data", "Error 3021: x"]) {
+    const messages = ["3021: Rate limited", "3036: Allowance used up", "3040: Capacity temporarily exceeded", "5004: Invalid data"];
+    for (const message of [...messages, "Error 3021: x"]) {
       const run = () => Promise.reject(new Error(message));
       const translator = meteredTranslator(createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 256, run }), "m", scope);
       await expect(translator.translate("", "")).rejects.toThrow();
     }
-    expect(outcomes).toEqual(["rate limited", "rate limited", undefined, undefined]);
-    expect(scope.calls.map(({ error }) => error)).toEqual(["http_429", "http_429", "other", "other"]);
+    expect(outcomes).toEqual(["rate limited", "rate limited", "rate limited", undefined, undefined]);
+    expect(scope.calls.map(({ error }) => error)).toEqual(["http_429", "http_429", "http_429", "other", "other"]);
+  });
+
+  it("names a provider's HTTP error by its status, and waits only after a 429", async () => {
+    const busy = { errors: [{ code: 3040, message: "Capacity temporarily exceeded" }] };
+    const frame = `data: ${JSON.stringify(busy)}\n\n`;
+    const cases: [answer: () => Promise<Response>, error: string][] = [
+      [async () => Response.json(busy, { status: 429, headers: { "Retry-After": "7" } }), "http_429"],
+      [async () => Response.json(busy, { status: 503 }), "http_503"],
+      [async () => Response.json({}, { status: 401 }), "http_401"],
+      // Reported inside a reply, which has its place and may have cost something.
+      [async () => Response.json({ success: false, ...busy }), "other"],
+      [async () => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }), "other"],
+      [() => Promise.reject(new TypeError("fetch failed")), "other"],
+    ];
+    for (const [fetchImpl, expected] of cases) {
+      const outcomes: unknown[] = [];
+      const enter = async () => (outcome?: unknown) => void outcomes.push(outcome);
+      const scope = { enter, lastCallAt: Infinity, calls: [] as { error?: string | undefined; modelId: string }[], refused: new Map() };
+      const settings = { modelId: "@cf/zai-org/glm-5", maxTokens: 256, accountId: "a", apiToken: "t", fetchImpl };
+      await expect(meteredTranslator(createWorkersAIHttpTranslator(settings), "m", scope).translate("", "")).rejects.toThrow();
+      expect(scope.calls.map(({ error }) => error)).toEqual([expected]);
+      expect(outcomes).toEqual([expected === "http_429" ? "rate limited" : undefined]);
+    }
   });
 });
 

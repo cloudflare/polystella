@@ -469,7 +469,7 @@ async function translateCatalogEntriesUntil(
   const warnings = new Map<string, string[]>();
   const codes = new Map<string, TranslationFailureCode[]>();
   // With partialResults: key → why a message whose batch's provider call still failed, or that is too large to send, has no translation.
-  const requestFailures = new Map<string, string[]>();
+  const requestFailures = new Map<string, MessageFailure>();
   const finish = (batchCount: number): TranslateCatalogEntriesResult => {
     const outcomes = catalogOutcomes(opts, { translations, tokenFailures, findings, warnings, codes, requestFailures, keysById, ledger });
     return { translations, tokenFailures, batchCount, outcomes, usage: ledger.usage };
@@ -505,7 +505,7 @@ async function translateCatalogEntriesUntil(
             const error = new PromptTooLargeError(key, tokens, maxPromptTokens, opts);
             if (opts.partialResults !== true) throw error;
             codes.set(key, ["SEGMENT_TOO_LARGE"]);
-            requestFailures.set(key, [error.message]);
+            requestFailures.set(key, { reasons: [error.message] });
           }),
         );
   const onBatchAttempt = ledger.observe(opts.onBatchAttempt);
@@ -527,7 +527,7 @@ async function translateCatalogEntriesUntil(
     tokenFailures.push(...result.tokenFailures);
     findings.push(...result.findings);
     for (const [key, found] of result.codes) codes.set(key, found);
-    for (const [id, reasons] of result.failures) requestFailures.set(keysById.get(id) ?? id, reasons);
+    for (const [id, failure] of result.failures) requestFailures.set(keysById.get(id) ?? id, failure);
   }
 
   return finish(batchCount);
@@ -542,7 +542,7 @@ function catalogOutcomes(
     findings: readonly TranslationFinding[];
     warnings: ReadonlyMap<string, string[]>;
     codes: ReadonlyMap<string, TranslationFailureCode[]>;
-    requestFailures: ReadonlyMap<string, string[]>;
+    requestFailures: ReadonlyMap<string, MessageFailure>;
     keysById: ReadonlyMap<string, string>;
     ledger: ReturnType<typeof createAttemptLedger>;
   },
@@ -569,13 +569,13 @@ function catalogOutcomes(
       continue;
     }
     const issue = issues.get(key);
-    const reasons = state.requestFailures.get(key) ?? (issue === undefined ? [] : describeTokenValidationIssue(issue));
+    const failure = state.requestFailures.get(key) ?? { reasons: issue === undefined ? [] : describeTokenValidationIssue(issue) };
     const modelId = id === undefined ? undefined : state.ledger.lastModel.get(id);
     outcomes.set(key, {
       status: "failed",
       // Every message ends with a translation or a code; were one ever to have neither, its answer is what is missing.
       codes: state.codes.get(key) ?? ["INCOMPLETE_REPLY"],
-      reasons,
+      ...failure,
       ...(modelId === undefined ? {} : { modelId }),
       ...details,
     });
@@ -665,9 +665,12 @@ interface TranslateUiBatchResult {
   findings: TranslationFinding[];
   /** Catalog key → codes, for each message without an accepted translation. */
   codes: Map<string, TranslationFailureCode[]>;
-  /** With partialResults: segment id → reasons, for the messages of a batch whose provider call still failed. */
-  failures: Map<string, string[]>;
+  /** With partialResults: segment id → why, for the messages of a batch whose provider call still failed. */
+  failures: Map<string, MessageFailure>;
 }
+
+/** What a failed outcome says about a message whose provider call failed or was never sent. */
+type MessageFailure = Pick<Extract<TranslationOutcome, { status: "failed" }>, "reasons" | "providerError">;
 
 class TokenValidationError extends Error {
   constructor(
@@ -907,14 +910,14 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       // With a call left, only time stopped the resend of a message that failed its checks.
       const resendCut = isDeadlineExceededError(failure) && budget.used < totalAttempts;
       const answered = new Set(resendCut ? [] : failed.map(({ id }) => id));
-      const { code, reason } = requestFailure(failure, opts.deadline);
+      const { code, reason, ...provider } = requestFailure(failure, opts.deadline);
       const problems = new Map([...corrections, ...failed].map(({ id, problems }) => [id, problems]));
-      const failures = new Map<string, string[]>();
+      const failures = new Map<string, MessageFailure>();
       for (const { id } of pending) {
         if (accepted.has(id) || answered.has(id)) continue;
         const key = opts.keysById.get(id) ?? id;
         codes.set(key, [...(codes.get(key) ?? []), code]);
-        failures.set(id, [...(problems.get(id) ?? []), reason]);
+        failures.set(id, { reasons: [...(problems.get(id) ?? []), reason], ...provider });
       }
       return {
         translations: accepted,

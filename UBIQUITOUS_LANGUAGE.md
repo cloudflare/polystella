@@ -113,6 +113,7 @@ The models share one limit on attempts. For example, with five attempts and a ch
 
 - <a id="translation-outcome"></a>**Translation outcome** — what happened to one segment or message. A _translated_ outcome gives the text and the model that produced it. A _failed_ outcome lists the remaining problems. Both include the attempt count and any warnings.
 - <a id="failure-code"></a>**Failure code** — a fixed name for a kind of problem in a failed outcome, such as `PLACEHOLDER_MISMATCH` or `GLOSSARY_MISMATCH`. A program acts on the code; a person reads the text beside it. One outcome can carry several. A code never quotes the source, the translation or the glossary, so it can go to someone who may translate but not read the glossary.
+- <a id="provider-error-kind"></a>**Provider error kind** — why a model provider didn't answer: _busy_ (a rate limit or no capacity), _down_ (an outage, a timeout or a lost connection) or _refused_ (the same request will fail again). A busy or down provider can be asked again later.
 - <a id="partial-result"></a>**Partial result** — a result that keeps successful translations and reports failures. For example, “Save” becomes “Guardar” even if every attempt at `Hello {{name}}` loses the placeholder.
 
 In Core, the effect of requesting partial results depends on the input:

@@ -9,6 +9,7 @@ import {
   isOutputExhaustedError,
   isPermanentProviderError,
   mergeTokenUsage,
+  providerErrorInfo,
   usageFor,
 } from "@cloudflare/polystella-core";
 import * as z from "zod";
@@ -71,11 +72,11 @@ function errorKind(error: unknown): string {
   if (!(error instanceof Error)) return "other";
   if (error.name === "ProviderTimeoutError") return "timeout";
   if ("_tag" in error && error._tag === "IncompleteReplyError") return "incomplete_reply";
-  // The Workers AI binding gives its own code instead of an HTTP status. These are its rate and capacity limits.
-  if (/^(?:3021|3036|3040): /.test(error.message)) return "http_429";
-  // Core's transports put the HTTP status only in the message, ahead of the provider's own text.
-  const status = /^\[polystella\] [\w ]{1,40} request failed: (\d{3})\b/.exec(error.message)?.[1];
-  return status === undefined ? "other" : `http_${status}`;
+  const { kind, status } = providerErrorInfo(error) ?? {};
+  // The Workers AI binding gives its own code instead of an HTTP status, so its rate and capacity limits have none.
+  if (status === undefined) return kind === "busy" ? "http_429" : "other";
+  // 200 is an error inside a reply, not an answer to the request.
+  return status === 200 ? "other" : `http_${status}`;
 }
 
 /** What the calls for one target locale share. */

@@ -269,7 +269,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), pass `createProviderHttpError` a check that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)).
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), give `createProviderHttpError` an `isUnavailable` that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)). Its `read` maps the provider's known codes to `busy`, `down` or `refused`, and `markFailure` around the request marks every other failure; pass on only numbers or listed names, never provider text ([#provider-error-info](../../ARCHITECTURE.md#provider-error-info)).
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).
@@ -277,6 +277,7 @@ for low-level imports that moved out of the Astro package.
    - 5xx → plain `Error` (retriable).
    - Reply stopped at the output token limit → `OutputExhaustedError`; an error that only mentions it → not.
    - Network error → plain `Error`.
+   - `providerErrorInfo` of each: kind, status, code and `Retry-After`.
    - Unexpected response shape → clear error message with raw response preview.
    - `signal` propagation to `fetch`.
 
