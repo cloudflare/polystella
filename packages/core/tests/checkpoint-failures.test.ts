@@ -480,6 +480,22 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     expect(world.sent).toEqual([]);
   });
 
+  it("keeps the provider's response info on the error, live and continued", async () => {
+    for (const thrown of [new TypeError("bad header"), new Error("down"), new PermanentProviderError("401")]) {
+      const run: Run = (model, extra) => path({ maxRetries: 0 })(model, { ...extra, partialResults: false });
+      const answer = () => {
+        throw thrown;
+      };
+      const infoOf = (error: unknown) => (error as { providerResponse?: unknown }).providerResponse;
+      const live = await turn(run, providers(answer).model);
+      const continued = await turn(run, providers(good).model, live.last);
+      expect(infoOf(live.error)).toEqual({ inputTokens: 10, outputTokens: 1 });
+      expect(infoOf(continued.error)).toEqual(infoOf(live.error));
+      const plainError: unknown = await run(providers(answer).model, {}).catch((error: unknown) => error);
+      expect(infoOf(plainError)).toEqual(infoOf(live.error));
+    }
+  });
+
   it("throws an error from before the first call as it is", async () => {
     const world = providers(good);
     const { last } = await turn(path(), world.model, undefined, { at: 2 });

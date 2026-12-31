@@ -1,4 +1,4 @@
-import pRetry from "p-retry";
+import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { applicableBySegment, type ApplicableGlossary } from "./applicable-glossary.js";
 import { estimateInputTokens } from "./batch.js";
@@ -322,8 +322,10 @@ async function sendBatch(
       const error = isLive ? await checkpoints.failed(thrown, providerResponse) : thrown;
       const cancelled = signal?.aborted === true && !isDeadlineExceededError(signal.reason);
       switchedModel = !cancelled && switchModelAfter(budget, call, error, segments.length);
-      lastError = attachProviderResponse(error, providerResponse);
-      throw lastError;
+      // p-retry throws away the wrapper a checkpoint puts around an error that must not be retried.
+      attachProviderResponse(checkpoints !== undefined && error instanceof StopRetrying ? error.originalError : error, providerResponse);
+      lastError = error;
+      throw error;
     }
     answer = translations;
     if (checkpoints !== undefined && saved === undefined) await checkpoints.answered(translations, providerResponse);
@@ -353,11 +355,10 @@ async function sendBatch(
 }
 
 /** Server logs read `providerResponse` off the error, to show why a reply failed without the debug trace. */
-function attachProviderResponse(error: unknown, info: ProviderResponseInfo | undefined): unknown {
+function attachProviderResponse(error: unknown, info: ProviderResponseInfo | undefined): void {
   if (info !== undefined && error instanceof Error && !Object.hasOwn(error, "providerResponse")) {
     Object.defineProperty(error, "providerResponse", { value: info, enumerable: false });
   }
-  return error;
 }
 
 function notifyBatchAttempt(callback: (event: TranslateBatchAttemptEvent) => void, event: TranslateBatchAttemptEvent): void {
