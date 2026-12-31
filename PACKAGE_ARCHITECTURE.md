@@ -233,7 +233,12 @@ are written there by hand. A test keeps the document equal to the committed
 [`openapi.json`](./packages/constellation/openapi.json).
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
 adapts `node:sqlite`, the filesystem and `node:http`
-([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in
+([`node/http.ts`](./packages/constellation/src/node/http.ts)).
+The internal [`capacity/`](./packages/constellation/src/capacity/) folder decides
+who may call the AI next, for people who wait and background jobs together. It
+keeps its state in a SQLite table on Node and in a Durable Object on Workers.
+That object is in `/cloudflare/jobs`, the only entrypoint that needs
+`cloudflare:workers`, so `/cloudflare` still loads on Node. The web UI lives in
 [`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
 in `dist/ui`, with the API reference that [`docs/installation/`](./docs/installation/)
 builds from `openapi.json` under `dist/ui/reference`.
@@ -300,6 +305,7 @@ The boundaries are executable, not only documented:
 | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
 | Package dependency graph, exports, tarball contents, and shared CLI host parity                                                                                         | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
 | Core's and Constellation's portable entrypoints avoid Node and host imports; Constellation imports only Core's root, `/adapters`, `/catalog/translate` and `/providers` | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
+| Of Constellation's entrypoints, only `/cloudflare/jobs` needs the Workers runtime                                                                                       | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
 | Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat`                                                                           | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
 | End-to-end extraction behavior remains stable                                                                                                                           | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
 | Public export documentation matches manifests                                                                                                                           | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
