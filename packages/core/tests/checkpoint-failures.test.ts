@@ -27,7 +27,7 @@ const base = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-P
 const PROVIDER_TEXT = "PROVIDER-WORDS";
 const KEY = "sk-secret-key";
 
-type Extra = CheckpointOptions & Pick<TranslateSegmentsOptions, "deadline" | "onBatchAttempt" | "partialResults">;
+type Extra = CheckpointOptions & Pick<TranslateSegmentsOptions, "deadline" | "onBatchAttempt" | "partialResults" | "signal" | "validator">;
 interface Result {
   translations?: Map<string, string>;
   dict?: Record<string, string>;
@@ -468,13 +468,10 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
 
   it("throws a validator's own error, also with a lost call or saved answers left", async () => {
     const broken = new Error("validation unavailable");
-    const validator: TranslationValidator = () => {
+    const throwing: TranslationValidator = () => {
       throw broken;
     };
-    const failing =
-      (retries: number): Run =>
-      (model, extra) =>
-        path({ maxRetries: retries, validator } as { maxRetries?: number })(model, extra);
+    const wrongFinding: TranslationValidator = () => [{ id: "unknown", severity: "blocking", message: "no" }];
     const oneWrong = ({ n, segments: asked }: Asked) =>
       markerReply(asked.map(({ id, text }, index) => [id, n === 1 && index === 0 ? text.replace("{{name}}", "") : `PT:${text}`]));
     const world = providers(oneWrong);
@@ -482,9 +479,33 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     const calls = world.sent.length;
     expect(calls).toBe(2);
     for (const checkpoint of whole.seen.slice(1))
-      for (const countLostAnswer of [true, false])
-        await expect(failing(2)(world.model, { continueFrom: checkpoint, countLostAnswer })).rejects.toBe(broken);
+      for (const countLostAnswer of [true, false]) {
+        const again = { continueFrom: checkpoint, countLostAnswer };
+        await expect(path()(world.model, { ...again, validator: throwing })).rejects.toBe(broken);
+        await expect(path()(world.model, { ...again, validator: wrongFinding })).rejects.toThrow("which it was not given");
+      }
     expect(world.sent).toHaveLength(calls);
+  });
+
+  it("throws the same error as without checkpoints when a validator is cancelled and then throws", async () => {
+    for (const deadline of [undefined, 40]) {
+      const errorOf = async (extra: Parameters<Run>[1]): Promise<unknown> => {
+        const controller = new AbortController();
+        const validator: TranslationValidator = async () => {
+          if (deadline !== undefined) await new Promise((resolve) => setTimeout(resolve, 80));
+          controller.abort("cancelled");
+          throw new Error("broken");
+        };
+        const until = deadline === undefined ? {} : { deadline: Date.now() + deadline };
+        return path()(providers(good).model, { ...extra, ...until, signal: controller.signal, validator }).then(
+          () => "no error",
+          (error: unknown) => (error instanceof Error ? error.message : error),
+        );
+      };
+      const expected = await errorOf({});
+      expect(expected).not.toBe("no error");
+      expect(await errorOf({ onCheckpoint: () => undefined })).toBe(expected);
+    }
   });
 
   it("keeps a translator's own choice not to retry", async () => {

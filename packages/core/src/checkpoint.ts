@@ -15,7 +15,7 @@ import {
   PermanentProviderError,
   type ProviderResponseInfo,
 } from "./translator.js";
-import type { TranslationFinding, TranslationValidator } from "./validator.js";
+import { runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** How a translation is stopped between two provider calls and goes on later, also in another process. */
 export interface CheckpointOptions {
@@ -182,6 +182,7 @@ export async function withCheckpoints<T>(
   const nextSaved = (index = takenCalls): number => (calls[index]?.lost === "not-counted" ? nextSaved(index + 1) : index);
   let running: Deadline | undefined;
   let takenFindings = 0;
+  let validatorFailed = false;
   let replayed = false;
   let current: CheckpointCall = { modelId: "", segmentIds: [] };
 
@@ -263,13 +264,13 @@ export async function withCheckpoints<T>(
       }
       // The same answer can be judged differently the next time, which would undo what was accepted, so it is judged once.
       try {
-        const found = saved ?? (await validator(checked)).map(savedFinding);
+        const found = saved ?? (await runTranslationValidator(validator, checked)).map(savedFinding);
         if (saved === undefined) findings.push(found);
         takenFindings += 1;
         return found;
       } catch (error) {
-        // It ends the translation anyway, and must not be mistaken for a checkpoint that doesn't fit.
-        throw stopWith(error);
+        validatorFailed = true;
+        throw error;
       }
     });
   const hooks: Hooks = {
@@ -279,6 +280,8 @@ export async function withCheckpoints<T>(
     validator: runValidator,
   };
   const checkAllTaken = (): void => {
+    // A validator that throws ends the translation early, which says nothing about whether the checkpoint fits.
+    if (validatorFailed) return;
     // Out of time, a lost call that didn't count was never asked for again, so nothing can tell whether it fits.
     const leftCalls = running?.passed() === true ? checkpoints.replaying() : takenCalls < calls.length;
     if (leftCalls || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
