@@ -323,6 +323,103 @@ fails with `DEADLINE_EXCEEDED`.
 `timeoutMs` on a provider is different: it limits one request, which is
 then retried.
 
+## Stop and continue later
+
+A background job can stop a translation between two provider calls and go
+on later, also in another process. `translateSegments`,
+`translateCatalogEntries` and `translateUiStringsForLocale` give you a
+**checkpoint** before each call and after each answer, and wait until you
+saved it. To stop, throw from `onCheckpoint`. To go on, pass the last
+saved checkpoint as `continueFrom`, with the same input and options.
+
+This example makes at most five calls each time it runs. `store` is your
+own storage.
+
+```ts
+import { translateSegments } from "@cloudflare/polystella-core";
+
+const pause = new Error("paused");
+const saved = await store.load();
+let answers = 0;
+
+try {
+  const { outcomes } = await translateSegments({
+    ...options,
+    partialResults: true,
+    ...(saved === undefined ? {} : { continueFrom: saved }),
+    onCheckpoint: async (checkpoint) => {
+      if (checkpoint.unanswered !== undefined && answers === 5) {
+        await store.save({ ...checkpoint, unanswered: undefined });
+        throw pause;
+      }
+      await store.save(checkpoint);
+      if (checkpoint.unanswered === undefined) answers += 1;
+    },
+  });
+  await store.finish(outcomes);
+} catch (error) {
+  if (error !== pause) throw error;
+}
+```
+
+What follows is the same as without the stop: accepted segments are never
+sent again, rejected ones are resent with their corrections, and each
+batch keeps its place in the fallback chain and its limit of
+`maxRetries + 1` calls.
+
+- **Stopping is immediate.** No other call starts and no retry delay is
+  waited for. The translation throws what you threw, also with
+  `partialResults`.
+- **To stop before a call, save the checkpoint without `unanswered`.** A
+  checkpoint given before a call names that call there. If you save it as
+  it is and then stop, the call looks like one whose answer was lost.
+- **Lost answers.** A saved checkpoint with `unanswered` means that the
+  call was about to start and its answer was never saved: the process
+  ended, or `deadline` or `signal` cut the call off. By default that call
+  counts toward the limit, so with `maxRetries` at 0, its default, that
+  batch fails when you go on. If a deadline ends your turns, raise
+  `maxRetries` or pass `countLostAnswer: false` to make the call again
+  without counting it; the outcomes and `usage` then leave the lost call
+  out.
+  Either way it stays in `calls`, with `lost` set to `"counted"` or
+  `"not-counted"`, so you can see whether you made that exception before.
+- **What must stay the same:** the input, the languages, the models and
+  their order, `maxRetries`, the glossary, contexts and instructions, and
+  the limits on batches and prompts. Keep the glossary's terms in the
+  same order, because the prompt lists them that way. Set
+  `partialResults` from the start too: it gives a catalog a default
+  prompt limit, which can split a large one another way. `deadline`,
+  `signal`, `logger`, retry delays, callbacks and `countLostAnswer` may
+  change.
+- **Your `validator` can't be compared**, because it is a function. If
+  you change, add or leave it out, saved findings stay and the new one
+  judges only the answers still to come. Findings are in the checkpoint
+  before the next call, and in one last checkpoint at the end. An answer
+  is judged again only when the process ended before that save, or when
+  it was judged after the `deadline` had passed.
+- **A checkpoint that doesn't fit throws `CheckpointError`** before any
+  provider call: a damaged one, one of an unknown version or of other
+  input, or one that leads to other calls after an upgrade. You can still
+  count its calls: `calls`, plus `unanswered` when it is set.
+- **To get what is finished without another call**, pass a `deadline` that
+  has already passed, with `partialResults`. You get every accepted
+  translation, and the rest fails with `DEADLINE_EXCEEDED`. This also
+  works after a permanent error, which continuing otherwise throws again.
+- **Callbacks don't repeat.** `onBatchAttempt` and `onRetry` report only
+  new calls. `outcomes` and `usage` cover all of them, each once.
+- `translateSegments` needs `concurrency` at 1, its default.
+
+A checkpoint is plain JSON. It holds translated text, rejected answers
+included, and your validator's findings, so store it as carefully as the
+translations. Core trusts what it says: whoever can change a stored
+checkpoint can change the translation. It never holds a key, a prompt or
+a provider's error text.
+That is why, with checkpoints, a provider failure's `reasons` are in
+Core's own words, such as "the provider call failed (busy, status 429)".
+Its codes and `providerError` stay the same. Without `partialResults`, a
+`PermanentProviderError` and an `OutputExhaustedError` are thrown as
+such, and any other provider failure as a plain `Error`.
+
 ## AbortSignal
 
 Independently of the permanent/retriable distinction, every

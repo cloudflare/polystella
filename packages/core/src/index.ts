@@ -1,5 +1,13 @@
 export { selectApplicableGlossary, type ApplicableGlossary } from "./applicable-glossary.js";
 export * from "./batch.js";
+export {
+  CheckpointError,
+  type CheckpointCall,
+  type CheckpointFailure,
+  type CheckpointOptions,
+  type EndedCall,
+  type TranslationCheckpoint,
+} from "./checkpoint.js";
 export * from "./cost.js";
 export * from "./glossary.js";
 export { parseGlossaryBundle, validateGlossary, type GlossaryBundle } from "./glossary-schema.js";
