@@ -496,6 +496,23 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     }
   });
 
+  it("throws the failure itself, with its response info, when the deadline passes while that failure is saved", async () => {
+    const world = providers(() => {
+      throw new TypeError("bad header");
+    });
+    let saves = 0;
+    const error: unknown = await path({ maxRetries: 0 })(world.model, {
+      partialResults: false,
+      deadline: Date.now() + 40,
+      onCheckpoint: async () => {
+        saves += 1;
+        if (saves === 2) await new Promise((resolve) => setTimeout(resolve, 80));
+      },
+    }).catch((thrown: unknown) => thrown);
+    expect(described(error)).toMatchObject({ type: "Error", message: "[polystella] the provider call failed" });
+    expect((error as { providerResponse?: unknown }).providerResponse).toEqual({ inputTokens: 10, outputTokens: 1 });
+  });
+
   it("throws an error from before the first call as it is", async () => {
     const world = providers(good);
     const { last } = await turn(path(), world.model, undefined, { at: 2 });

@@ -322,9 +322,9 @@ async function sendBatch(
       const error = isLive ? await checkpoints.failed(thrown, providerResponse) : thrown;
       const cancelled = signal?.aborted === true && !isDeadlineExceededError(signal.reason);
       switchedModel = !cancelled && switchModelAfter(budget, call, error, segments.length);
-      // p-retry throws away the wrapper a checkpoint puts around an error that must not be retried.
-      attachProviderResponse(checkpoints !== undefined && error instanceof StopRetrying ? error.originalError : error, providerResponse);
-      lastError = error;
+      // A checkpoint wraps an error that must not be retried, only for p-retry to stop. Callers get the error itself.
+      lastError = checkpoints !== undefined && error instanceof StopRetrying ? error.originalError : error;
+      attachProviderResponse(lastError, providerResponse);
       throw error;
     }
     answer = translations;
