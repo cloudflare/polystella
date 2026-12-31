@@ -67,7 +67,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "@astrojs/cloudflare": "14.4.10",
+    "@astrojs/cloudflare": "15.0.0",
     "@astrojs/node": "11.2.1",
     "@astrojs/react": "7.1.10",
     "@axe-core/playwright": "^4.14.1",
