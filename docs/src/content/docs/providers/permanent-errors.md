@@ -393,10 +393,12 @@ batch keeps its place in the fallback chain and its limit of
   change.
 - **Your `validator` can't be compared**, because it is a function. If
   you change, add or leave it out, saved findings stay and the new one
-  judges only the answers still to come. Findings are in the checkpoint
-  before the next call, and in one last checkpoint at the end. An answer
-  is judged again only when the process ended before that save, or when
-  it was judged after the `deadline` had passed.
+  judges only the answers still to come. A validator that you add after
+  the last answer of a run without one also judges that answer. Findings
+  are in the checkpoint before the next call, and in one last checkpoint
+  at the end. An answer is judged again only when the process ended
+  before that save, or when it was judged after the `deadline` had
+  passed.
 - **A checkpoint that doesn't fit throws `CheckpointError`** before any
   provider call: a damaged one, one of an unknown version or of other
   input, or one that leads to other calls after an upgrade. You can still

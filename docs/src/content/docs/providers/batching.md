@@ -104,6 +104,30 @@ segment, the rest of its section included, is still translated.
 
 None of these settings changes the cache key.
 
+## Send the batches yourself
+
+A background job can call Core's `translateSegments` once for each batch,
+so that it can [stop and go on](/providers/permanent-errors/#stop-and-continue-later)
+with a small checkpoint. Core chooses the glossary for a whole section, and
+a batch can hold the end of one section and the start of the next. Pass
+those sections whole as `glossaryContext`, and each batch gets the prompt it
+would have in one call for the whole document with its sections as `groups`:
+
+```ts
+import { translateSegments } from "@cloudflare/polystella-core";
+
+const ids = new Set(batch.map(({ id }) => id));
+const { translations } = await translateSegments({
+  ...options,
+  segments: batch,
+  glossaryContext: sections.filter((section) => section.some(({ id }) => ids.has(id))),
+});
+```
+
+Without it, the glossary is chosen from the segments you send. Every
+segment must be in one of the sections. The option is part of a
+checkpoint's input, so pass the same sections to go on.
+
 ## When the model runs out of output tokens
 
 A reply that stops at the provider's output token limit (`maxTokens`)

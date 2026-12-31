@@ -26,6 +26,11 @@ import { blockingProblems, runTranslationValidator, type TranslationFinding, typ
 export interface TranslateSegmentsOptions extends TranslateBatchOptions, CheckpointOptions {
   /** Ordered partition of `segments`; groups are batching hints, not new content. */
   groups?: Segment[][];
+  /**
+   * For `segments` that are one part of a longer text, such as one batch of it: the whole groups they belong to. Each segment's
+   * glossary is then chosen from its whole group, as when the text is translated in one call. Default `groups`.
+   */
+  glossaryContext?: Segment[][] | undefined;
   inputTokenBudget?: number;
   /**
    * Ceiling for one whole prompt: instructions, matched glossary, document context, caller instructions and segments.
@@ -111,6 +116,7 @@ async function translateSegmentsUntil(
   const {
     segments,
     groups,
+    glossaryContext,
     documentContext,
     inputTokenBudget,
     maxPromptTokens = DEFAULT_MAX_PROMPT_TOKENS,
@@ -136,17 +142,25 @@ async function translateSegmentsUntil(
       throw new Error("[polystella] translateSegments grouping invariant violated: flat(groups) must equal segments");
     }
   }
+  if (glossaryContext !== undefined) {
+    const contextIds = glossaryContext.flat().map(({ id }) => id);
+    assertUniqueSegmentIds(contextIds);
+    const known = new Set(contextIds);
+    if (segments.some(({ id }) => !known.has(id))) {
+      throw new Error("[polystella] translateSegments: every segment must be in one of the sections in glossaryContext");
+    }
+  }
   if (segments.length === 0) return empty();
 
   const masks = new Map<string, MaskedText>();
-  const toSend = (segment: Segment): Segment => {
+  const toSend = (segment: Segment, keptMasks?: Map<string, MaskedText>): Segment => {
     const masked = segment.markup === undefined ? null : maskInlineMarkup(segment.text, segment.markup);
     if (masked === null) return segment;
-    masks.set(segment.id, masked);
+    keptMasks?.set(segment.id, masked);
     const { markup: _sentMasked, ...sent } = segment;
     return { ...sent, text: masked.text };
   };
-  const groupsToUse = (groups ?? [segments]).map((group) => group.map(toSend));
+  const groupsToUse = (groups ?? [segments]).map((group) => group.map((segment) => toSend(segment, masks)));
   const packOptions = {
     ...(inputTokenBudget !== undefined ? { inputTokenBudget } : {}),
     ...(logger !== undefined ? { logger } : {}),
@@ -157,7 +171,8 @@ async function translateSegmentsUntil(
   // Chosen once per group (each segment alone without groups), so a group split across requests keeps it in each.
   const applicable = applicableBySegment(
     rest.glossary,
-    groups === undefined ? groupsToUse.flat().map((segment) => [segment]) : groupsToUse,
+    glossaryContext?.map((group) => group.map((segment) => toSend(segment))) ??
+      (groups === undefined ? groupsToUse.flat().map((segment) => [segment]) : groupsToUse),
     {
       matchInflections: rest.matchInflections,
       sourceLocale: rest.sourceLocale,
