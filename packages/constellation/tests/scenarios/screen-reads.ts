@@ -212,11 +212,18 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         expect(inOverview.filter((secret) => !overview.includes(secret))).toEqual([]);
       });
 
-      it("answers while people publish all the time, with a number its glossaries then differ from", async () => {
+      it("answers after three tries while people publish all the time, as the overview does, with the number from before the last", async () => {
         let number = 1;
-        afterRead = () => db.batch([{ sql: "INSERT INTO publishes (number) VALUES (?)", params: [++number] }]);
-        const answer = await workspace();
-        expect(answer.publish).toBeLessThan(number);
+        for (const path of ["/api/workspace", "/api/overview"]) {
+          const seen: number[] = [];
+          afterRead = async (sql) => {
+            if (sql.includes("MAX(number)")) seen.push(number);
+            await db.batch([{ sql: "INSERT INTO publishes (number) VALUES (?)", params: [++number] }]);
+          };
+          const { publish } = await read<{ publish: number }>(path);
+          // Each try looks at the number before and after it.
+          expect([seen.length, publish], path).toEqual([6, seen[4]]);
+        }
       });
     });
 
@@ -370,6 +377,14 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
             access: { [layer]: { publish: true } },
           });
         }
+        // An export has published entries only, so what is only drafted isn't there for it yet.
+        for (const [id, locale, code] of [
+          ["blog", "fr-FR", "LOCALE_NOT_USED"],
+          ["new", "pt-PT", "PROJECT_NOT_FOUND"],
+        ] as const) {
+          const { status, body } = await call(`/api/export?format=polystella-yaml&project=${id}&locale=${locale}`);
+          expect([status, body.code], `export ${id} ${locale}`).toEqual([404, code]);
+        }
       });
 
       it("stays readable while entries or drafts are left in it, or in one it is above", async () => {
@@ -386,6 +401,9 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
           const { entries, drafts } = await glossary(layer);
           expect(entries.length + drafts.length, layer).toBe(found);
         }
+        // An export gets what is left too, and the format decides: the built-in one needs a project.
+        const file = await call("/api/export?format=polystella-yaml&project=gone&locale=de-DE");
+        expect([file.status, file.body.code]).toEqual([400, "NOTHING_TO_EXPORT"]);
       });
     });
 

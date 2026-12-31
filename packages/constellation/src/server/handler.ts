@@ -97,7 +97,7 @@ import { OPERATIONS } from "./operations/index.js";
 import type { MachineCaller, Operation, Services } from "./operations/operation.js";
 import { type Found, operationRouter } from "./operations/router.js";
 import { TRANSLATION_STATUS } from "./operations/translate.js";
-import { assertLayersExist, atOnePublish, marksOf, overviewEntries, sourcesWithEntries } from "./overview.js";
+import { atOnePublish, marksOf, missingLayer, overviewEntries, sourcesWithEntries } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { refusal } from "./refusals.js";
@@ -1045,9 +1045,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       loadEntriesOf(db, SHARED),
       project === SHARED ? [] : loadEntriesOf(db, project),
       loadReleases(db),
-      assertLayersExist(db, [scopeKey({ project, source: ALL_SOURCES, locale: loc })]),
     ]);
     const workspace = workspaceOf(records, shared, own);
+    // From what the format gets, which has no drafts: a language that is only drafted isn't there for it yet.
+    const left = [...shared, ...own].map((e) => entityScope(e.entity));
+    const missing = missingLayer({ project, source: ALL_SOURCES, locale: loc }, Object.values(workspace.projects), left);
+    if (missing) throw missing;
     let file;
     try {
       file = format.export?.({ workspace, releases, project, locale: loc });

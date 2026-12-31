@@ -201,7 +201,7 @@ export async function workspaceSummary(db: SqlDatabase, me: Person, isAdmin: boo
 }
 
 /** The 404 for a layer with a missing part, unless something is `left` in it, or in a layer it is above. */
-function missingLayer(layer: Scope, projects: Project[], left: Scope[]): HttpError | null {
+export function missingLayer(layer: Scope, projects: Project[], left: Scope[]): HttpError | null {
   const { project, source, locale } = layer;
   const part = missingPart(layer, projects);
   const isLeft = (l: Scope): boolean =>
@@ -225,7 +225,7 @@ async function projectVersions(db: SqlDatabase, ids?: string[]): Promise<Project
 }
 
 /** Throws a 404 for a layer of a project, content source or locale that isn't there, unless something is left in it from when it was. */
-export async function assertLayersExist(db: SqlDatabase, keys: string[]): Promise<void> {
+async function assertLayersExist(db: SqlDatabase, keys: string[]): Promise<void> {
   const layers = keys.map(scopeOfKey);
   const named = [...new Set(layers.map((l) => l.project))].filter((project) => project !== SHARED);
   let known = named.length > 0 ? await projectVersions(db, named) : [];

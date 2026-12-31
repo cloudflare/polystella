@@ -86,7 +86,12 @@ describe("what a format gets", { timeout: Math.max(60_000, SEEDS * 100) }, () =>
       const call = appOn(db, format, polystellaYaml);
       const ids = [SHARED, ...Object.keys(workspace.projects)];
       const id = ids[random(ids.length)] ?? SHARED;
-      expect((await call(`/api/export?format=spy&project=${id}&locale=de-DE`)).status).toBe(200);
+      // Every project here uses German. Without one, only a published German entry left in the shared lists makes them exportable.
+      const isLeft = (e: Entity): boolean => sameScope(entityScope(e), at(SHARED, "de-DE"));
+      const isThere = Object.keys(workspace.projects).length > 0 || toEntities(workspace).some(isLeft);
+      const { status } = await call(`/api/export?format=spy&project=${id}&locale=de-DE`);
+      expect(status, `seed ${seed}, ${id}`).toBe(isThere ? 200 : 404);
+      if (!isThere) continue;
       // As text, because the order of entries matters.
       expect(JSON.stringify(seen[0]), `seed ${seed}, ${id}`).toBe(JSON.stringify(only(workspace, id)));
       entries += toEntities(only(workspace, id)).length;

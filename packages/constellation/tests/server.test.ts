@@ -1881,7 +1881,8 @@ describe("server edge cases", () => {
   it("needs sign-in to export and only exports published state", async () => {
     await draft({ kind: "project", value: project("blog", ["de-DE"]) });
     const url = "https://constellation.test/api/export?format=polystella-yaml&project=blog&locale=de-DE";
-    expect((await app.fetch(new Request(url))).status).toBe(400);
+    const drafted = await app.fetch(new Request(url));
+    expect([drafted.status, await drafted.json()]).toMatchObject([404, { code: "PROJECT_NOT_FOUND" }]);
     user = null;
     expect((await app.fetch(new Request(url))).status).toBe(401);
   });

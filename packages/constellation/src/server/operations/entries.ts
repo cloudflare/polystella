@@ -71,7 +71,7 @@ export const entryOperations = [
     },
     summary: "Find every entry with the same text as one",
     description:
-      "Every published or drafted entry and marker that decides what the content sources of the project get for the entry's text, or for its ruleId, in any capitalisation. The text is the drafted one if there is a draft. It always looks in every content source of the project, so it takes no source.",
+      "Every published or drafted entry and marker that decides what the content sources of the project get for the entry's text, or for its ruleId, in any capitalisation. The text is the drafted one if there is a draft, or the published one if the draft deletes the entry. It always looks in every content source of the project, so it takes no source.",
     audience: "workspace",
     signIn: "person",
     answers: {
