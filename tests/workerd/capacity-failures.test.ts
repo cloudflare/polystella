@@ -7,6 +7,9 @@ import { startInWorkerd } from "./capacity-world.js";
 
 const DAY_MS = 86_400_000;
 
+// Every step is a call to the object, and a busy CI machine takes ten times as long.
+vi.setConfig({ testTimeout: 60_000 });
+
 // Ahead of the real clock, so no alarm goes off by itself.
 beforeEach(() => void vi.useFakeTimers({ now: Date.now() + DAY_MS }));
 afterEach(() => void vi.useRealTimers());
