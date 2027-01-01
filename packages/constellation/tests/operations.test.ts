@@ -397,6 +397,15 @@ describe("what operations say they answer", () => {
     expect(Object.keys(components.schemas)).toEqual(["Error"]);
   });
 
+  it("is built anew each time, so that one document's schemas never reach or miss another", () => {
+    const health = OPERATIONS.filter(({ id }) => id === "getHealth" || id === "getReadiness");
+    const all = openapiDocument(OPERATIONS);
+    const before = JSON.stringify(all);
+    expect(Object.keys(openapiDocument(health).components.schemas)).toEqual(["Error"]);
+    expect(JSON.stringify(openapiDocument(OPERATIONS))).toBe(before);
+    expect(JSON.stringify(all)).toBe(before);
+  });
+
   it("stays a valid document with every operation, and with two methods on one path", async () => {
     const create = operationOf("createServiceAccountRequest");
     const list = { ...create, id: "listRequests", method: "GET", body: undefined } as Operation;
@@ -465,7 +474,8 @@ describe("what operations say they answer", () => {
     await check("createServiceAccountRequest", post("/api/v1/requests", { items }));
     await check("createServiceAccountRequest", { ...post("/api/v1/requests", {}), headers: { ...account, "content-type": "text/plain" } });
     const withdraw = `/api/v1/requests/${String(id)}/withdraw`;
-    await check("withdrawServiceAccountRequest", post(withdraw, {}));
+    const encoded = withdraw.replace(String(id), `%${String(id).charCodeAt(0).toString(16)}${String(id).slice(1)}`);
+    await check("withdrawServiceAccountRequest", post(encoded, {}));
     await check("withdrawServiceAccountRequest", post(withdraw, {}));
     await check("withdrawServiceAccountRequest", post("/api/v1/requests/abc/withdraw", {}));
     await check("withdrawServiceAccountRequest", post(withdraw, {}, {}));
