@@ -6,14 +6,14 @@ import { ANSWER_HEADERS, type Answer, type Operation } from "./operations/operat
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.3.0";
+const API_VERSION = "1.4.0";
 
 type Schema = Record<string, unknown>;
 
 const LIMITS: Record<keyof TranslationLimits, string> = {
   bytes: "Bytes in the body of a request.",
   depth: "Lists and objects inside each other, in JSON, YAML, TOML and catalogs.",
-  values: "Everything in that data: lists, objects, texts, numbers and the rest.",
+  values: "Everything in that data and in the chosen front matter fields: lists, objects, texts, numbers and the rest.",
   locales: "Target locales.",
   texts: "Texts to translate: paragraphs, messages or selected values.",
   translations: "Texts × target locales.",
