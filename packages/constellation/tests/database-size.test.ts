@@ -11,7 +11,12 @@ import { translationApp } from "./translate-app.js";
 // tests/workerd/database-size.test.ts runs the same scenario on the built package with D1 and R2.
 defineDatabaseSizeScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
 
-it("warns about an almost full database when someone who isn't signed in yet adds to it", async () => {
+it.each([
+  ["GET", "/api/auth/status", 1],
+  ["POST", "/api/auth/sign-in/options", 1],
+  ["GET", "/health", 0],
+  ["GET", "/api/v1/openapi.json", 0],
+])("prints that the database is almost full only for a signed-out request that uses it: %s %s", async (method, path, lines) => {
   const printed = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const app = createConstellation({
     db: { ...sqlite(), usedBytes: () => 1_900_000 },
@@ -20,10 +25,10 @@ it("warns about an almost full database when someone who isn't signed in yet add
     admins: ["inger@example.com"],
     maxDatabaseBytes: 2_000_000,
   });
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: "{}" };
-  const response = await app.fetch(new Request("https://constellation.test/api/auth/sign-in/options", init));
+  const sent = method === "POST" ? { headers: { "content-type": "application/json" }, body: "{}" } : {};
+  const response = await app.fetch(new Request(`https://constellation.test${path}`, { method, ...sent }));
   expect(response.status).toBe(200);
-  expect(printed.mock.calls).toEqual([[expect.stringMatching(/^The database is almost full/)]]);
+  expect(printed.mock.calls).toEqual(Array(lines).fill([expect.stringMatching(/^The database is almost full/)]));
   printed.mockRestore();
 });
 
