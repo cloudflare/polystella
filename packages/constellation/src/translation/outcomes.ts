@@ -1,6 +1,11 @@
-import { TRANSLATION_FAILURE_CODES, type TranslationOutcome } from "@cloudflare/polystella-core";
+import {
+  TRANSLATION_FAILURE_CODES,
+  type TranslateBatchAttemptEvent,
+  type TranslationOutcome,
+  providerErrorInfo,
+} from "@cloudflare/polystella-core";
 import * as z from "zod";
-import { type ProviderCall, usageSchema } from "./calls.js";
+import { type ProviderCall, REFUSED_BEFORE, errorKind, usageSchema } from "./calls.js";
 import type { ReadContent } from "./content.js";
 
 /** Why a text or a locale has an error or a warning. */
@@ -10,10 +15,38 @@ export type TranslationProblemCode = (typeof PROBLEM_CODES)[number];
 /** What a call that got no slot has as its provider error's code. No provider was asked. */
 export const NO_SLOT = "constellation:no-slot";
 export const TOO_LARGE_FOR_A_MINUTE = "constellation:too-large";
-const NO_SLOT_PROBLEMS = new Map<string | undefined, TranslationProblemCode>([
-  [NO_SLOT, "CAPACITY_UNAVAILABLE"],
-  [TOO_LARGE_FOR_A_MINUTE, "SEGMENT_TOO_LARGE"],
-]);
+
+/** What became of a text's calls into one locale. Core tells only how the last one ended. */
+export interface CallHistory {
+  wasSent: boolean;
+  /** One of them got no slot. */
+  missedSlot: boolean;
+  /** Why the last one failed that had a slot. Undefined once a reply could be read. */
+  failure: TranslationProblemCode | undefined;
+}
+const NO_CALL_YET: CallHistory = { wasSent: false, missedSlot: false, failure: undefined };
+
+/** As Core sorts the error that ends a text. */
+function failureCode(error: unknown): TranslationProblemCode {
+  if (error instanceof Error && error.name === "DeadlineExceededError") return "DEADLINE_EXCEEDED";
+  const kind = errorKind(error);
+  return kind === "output_limit" ? "OUTPUT_TOO_LONG" : kind === "incomplete_reply" ? "INCOMPLETE_REPLY" : "PROVIDER_ERROR";
+}
+
+/**
+ * The history of a text after one more attempt at a call with it. Whatever has no code of ours counts as sent, also a call that time
+ * ran out for before it was: Core's own code says so then, and none follows.
+ */
+export function afterAttempt(
+  before: CallHistory = NO_CALL_YET,
+  { translations, error }: Pick<TranslateBatchAttemptEvent, "translations" | "error">,
+): CallHistory {
+  if (translations) return { ...before, wasSent: true, failure: undefined };
+  const code = providerErrorInfo(error)?.code;
+  if (code === NO_SLOT) return { ...before, missedSlot: true };
+  if (code === TOO_LARGE_FOR_A_MINUTE) return before;
+  return { ...before, wasSent: before.wasSent || code !== REFUSED_BEFORE, failure: failureCode(error) };
+}
 
 /** Why a request failed although it ran. */
 export const RESULT_CODES = [
@@ -84,7 +117,8 @@ const resultSchema = z.object({
     .number()
     .optional()
     .describe(
-      "Seconds to wait before sending the texts with CAPACITY_UNAVAILABLE again. Set whenever there is one, whatever the status. Repeat " +
+      "Seconds until a call may be able to start again. Set whenever a text has CAPACITY_UNAVAILABLE, whatever the status. It says " +
+        "when to try, not that trying again is safe or free. Repeat " +
         "a 503 or 500 with the same Idempotency-Key. After a 200, whose answer is kept, send what is missing with a new one.",
     )
     .meta({ type: "integer" }),
@@ -119,7 +153,7 @@ const PROBLEMS: Partial<Record<TranslationProblemCode, string>> = {
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
   SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call",
   DEADLINE_EXCEEDED: "Time ran out before this text was translated",
-  CAPACITY_UNAVAILABLE: "No call to a model could start in time for this text. Send it again later",
+  CAPACITY_UNAVAILABLE: "A call to a model couldn't start in time for this text. Send it again later",
 };
 
 const problem = (code: TranslationProblemCode, segment: string, details: string[] | undefined): TranslationProblem => ({
@@ -129,20 +163,31 @@ const problem = (code: TranslationProblemCode, segment: string, details: string[
   ...(details === undefined ? {} : { details }),
 });
 
-/** Why a text failed. A finding of our own check, the only validator, carries its code as `rule`. */
-const codesOf = (outcome: Extract<TranslationOutcome, { status: "failed" }>): TranslationProblemCode[] => [
-  ...new Set(
-    outcome.codes.flatMap((code): TranslationProblemCode[] =>
-      code === "BLOCKED_BY_VALIDATOR" && outcome.findings?.length
-        ? outcome.findings.map(({ rule }) => (rule as TranslationProblemCode | undefined) ?? code)
-        : [(code === "PROVIDER_ERROR" && NO_SLOT_PROBLEMS.get(outcome.providerError?.code)) || code],
-    ),
-  ),
-];
+/** Why a text failed, by Core's word. A finding of our own check, the only validator, carries its code as `rule`. */
+const codesOf = (
+  { codes, findings }: Pick<Extract<TranslationOutcome, { status: "failed" }>, "codes" | "findings"> = { codes: ["PROVIDER_ERROR"] },
+): TranslationProblemCode[] =>
+  codes.flatMap((code): TranslationProblemCode[] =>
+    code === "BLOCKED_BY_VALIDATOR" && findings?.length
+      ? findings.map(({ rule }) => (rule as TranslationProblemCode | undefined) ?? code)
+      : [code],
+  );
+
+/**
+ * What a text's calls without a slot add to its codes. `CAPACITY_UNAVAILABLE` alone promises that the text was never sent, so the
+ * failure of a call that was sent stands beside it.
+ */
+function slotCodes(lastCall: string | undefined, { wasSent, missedSlot, failure }: CallHistory = NO_CALL_YET): TranslationProblemCode[] {
+  // Without a slot for one half of a batch, the call for the other half isn't even tried.
+  if (missedSlot || lastCall === NO_SLOT) return [...(wasSent && failure ? [failure] : []), "CAPACITY_UNAVAILABLE"];
+  // Only too large for a later model: then it is what the model before it said.
+  return lastCall === TOO_LARGE_FOR_A_MINUTE ? [failure ?? "SEGMENT_TOO_LARGE"] : [];
+}
 
 export function localeResult(
   { format, texts, write }: ReadContent,
   outcomes: ReadonlyMap<string, TranslationOutcome>,
+  histories: ReadonlyMap<string, CallHistory>,
   localeWarnings: TranslationProblem[],
 ): Omit<LocaleTranslation, "usage" | "cache"> {
   const errors: TranslationProblem[] = [];
@@ -157,12 +202,15 @@ export function localeResult(
       if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, outcome.warnings));
       continue;
     }
-    const codes: TranslationProblemCode[] = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
+    const lastCall = outcome?.providerError?.code;
+    const hadNoSlot = lastCall === NO_SLOT || lastCall === TOO_LARGE_FOR_A_MINUTE;
+    const coreCodes = codesOf(outcome).filter((code) => !hadNoSlot || code !== "PROVIDER_ERROR");
+    const codes = [...new Set([...coreCodes, ...slotCodes(lastCall, histories.get(id))])];
     // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
-    const onlyCoreWords = codes.every((code) => code === "GLOSSARY_MISMATCH" || code === "UNTRANSLATED");
-    // Core gives reasons in the order of its codes, and one for UNTRANSLATED, which names no glossary entry.
-    const missed = codes.includes("UNTRANSLATED") ? outcome?.reasons.slice(0, -1) : outcome?.reasons;
-    const details = onlyCoreWords ? missed : undefined;
+    const onlyCoreWords = coreCodes.every((code) => code === "GLOSSARY_MISMATCH" || code === "UNTRANSLATED");
+    // Core gives reasons in the order of its codes. The one for UNTRANSLATED and the one for a call without a slot come last.
+    const unnamed = Number(coreCodes.includes("UNTRANSLATED")) + Number(hadNoSlot);
+    const details = onlyCoreWords ? outcome?.reasons.slice(0, outcome.reasons.length - unnamed) : undefined;
     errors.push(...codes.map((code) => problem(code, name, code === "GLOSSARY_MISMATCH" ? details : undefined)));
   }
   const content = translations.size === 0 ? undefined : written(write, translations);

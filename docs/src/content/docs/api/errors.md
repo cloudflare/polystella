@@ -24,7 +24,7 @@ Read the JSON `error` message and `code` when present. Even a failed request can
 | `503` | `CAPACITY_UNAVAILABLE`                                                | Send the same request again after `Retry-After` seconds. Nothing was paid.                        |
 | `504` | `DEADLINE_EXCEEDED`                                                   | Send less content, or wait if the message says to try later. Without `results`, nothing was paid. |
 
-Only an installation that shares its AI capacity between requests answers `CAPACITY_UNAVAILABLE`: every slot for a model call is taken, or the provider asked to wait. In a partial `200` or a `500`, the same code marks each text that got no slot, and `retryAfterSeconds` says how long to wait before sending those texts again.
+Only an installation that shares its AI capacity between requests answers `CAPACITY_UNAVAILABLE`: every slot for a model call is taken, or the provider asked to wait. In a partial `200` or a `500`, the same code marks each text that got no slot, and `retryAfterSeconds` says when to try again. If a text has another code too, it may already have been sent and paid.
 
 - After a `503` or `500`, use the same `Idempotency-Key`. Repeating a `500` can pay again.
 - After a `200`, whose answer is kept, send the missing texts with a new key.

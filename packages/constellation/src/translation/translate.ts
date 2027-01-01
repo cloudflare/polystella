@@ -1,6 +1,8 @@
 import {
   EMPTY_GLOSSARY,
+  type Segment,
   type StyleRule,
+  type TranslateBatchAttemptEvent,
   type TranslateSegmentsOptions,
   type TranslationOutcome,
   type Translator,
@@ -35,11 +37,13 @@ import { type PublishedGlossary, type PublishedRelease, loadPublishedRelease } f
 import { type TranslationLimits, callTimes, checkLimit } from "./limits.js";
 import { checkMarkup } from "./markup.js";
 import {
+  type CallHistory,
   type LocaleTranslation,
   type TranslationAnswer,
   type TranslationProblem,
   type TranslationResult,
   type TranslationStatus,
+  afterAttempt,
   failure,
   localeResult,
   overallStatus,
@@ -334,6 +338,8 @@ async function prepareTranslation(
     calls: [] as ProviderCall[],
     /** The size of the largest call Core wanted to make for each text, by its id. */
     callSizes: new Map<string, number>(),
+    /** What became of the calls for each text, by its id. */
+    histories: new Map<string, CallHistory>(),
   }));
   let inputTokens = 0;
   const plannedCalls: PlannedCalls[] = [];
@@ -419,7 +425,7 @@ export async function translateContent(services: TranslationServices, input: Tra
     // The first paid call comes after this line.
     running.throwIfAborted();
     translated = await Promise.all(
-      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, callSizes, warnings, ...guide }, rank) => {
+      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, callSizes, histories, warnings, ...guide }, rank) => {
         const models = modelIds({ first, fallbacks });
         // One locale after another, so that short time leaves whole locales. Places the first can't use go to the next. A
         // locale that has had timeouts and no reply yet goes last: its model may hang, and would use up everyone's time.
@@ -441,9 +447,10 @@ export async function translateContent(services: TranslationServices, input: Tra
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
           inputTokenBudget: batchTokens(maxTokens),
           validator,
-          onBatchAttempt: ({ segments, systemPrompt, userPrompt }) => {
-            const tokens = callTokensOf({ systemPrompt, userPrompt });
-            for (const { id } of segments) callSizes.set(id, Math.max(tokens, callSizes.get(id) ?? 0));
+          onAttempt: (attempt, together) => {
+            const tokens = callTokensOf(attempt);
+            for (const { id } of together) callSizes.set(id, Math.max(tokens, callSizes.get(id) ?? 0));
+            for (const { id } of attempt.segments) histories.set(id, afterAttempt(histories.get(id), attempt));
           },
           signal: running,
           deadline: stopAt,
@@ -452,7 +459,7 @@ export async function translateContent(services: TranslationServices, input: Tra
         return [
           locale,
           {
-            ...localeResult(content, outcomes, warnings),
+            ...localeResult(content, outcomes, histories, warnings),
             usage: usageOf(calls, catalog),
             cache: { hits: 0, misses, bypassed: content.texts.length - misses },
           },
@@ -520,19 +527,26 @@ type CoreOptions = Pick<
   | "maxRetries"
   | "retryMinTimeoutMs"
   | "validator"
-  | "onBatchAttempt"
   | "signal"
   | "deadline"
-> & { inputTokenBudget: number };
+> & {
+  inputTokenBudget: number;
+  /** After each attempt at a call, sent or not. `together` are the texts that a repeat of the request sends in one call with them. */
+  onAttempt?: ((attempt: TranslateBatchAttemptEvent, together: Segment[]) => void) | undefined;
+};
 
 /** Translates every text into one locale with Core, which has one way for catalogs and one for everything else. */
-async function translateTexts(content: ReadContent, options: CoreOptions): Promise<ReadonlyMap<string, TranslationOutcome>> {
+async function translateTexts(
+  content: ReadContent,
+  { onAttempt, ...options }: CoreOptions,
+): Promise<ReadonlyMap<string, TranslationOutcome>> {
   if (content.format !== "catalog") {
     const { outcomes } = await translateSegments({
       ...options,
       segments: content.texts,
       ...(content.groups === undefined ? {} : { groups: content.groups }),
       partialResults: true,
+      onBatchAttempt: (attempt) => onAttempt?.(attempt, attempt.segments),
       // Every batch waits at the gate from the start, or places would go to other locales between two of them.
       concurrency: content.texts.length,
     });
@@ -540,20 +554,35 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
   }
   // Core sends the batches of one catalog one after another, so each batch is its own catalog here.
   const translated = await Promise.all(
-    catalogBatches(content.texts, options.inputTokenBudget).map((batch) =>
-      translateCatalogEntries({
+    catalogBatches(content.texts, options.inputTokenBudget).map(async (batch) => {
+      const attempts: TranslateBatchAttemptEvent[] = [];
+      const { outcomes = new Map<string, TranslationOutcome>() } = await translateCatalogEntries({
         ...options,
         entries: batch.map(({ name, text }) => ({ key: name, source: text })),
         messageContext: Object.fromEntries(batch.flatMap(({ name, context }) => (context === undefined ? [] : [[name, context]]))),
         messageSyntax: content.messageSyntax,
         partialResults: true,
-        // Core numbers the messages of each catalog by itself. All of them start in the same call, and so do they when it is repeated.
-        onBatchAttempt: (event) => options.onBatchAttempt?.({ ...event, segments: batch }),
-      }),
-    ),
+        onBatchAttempt: (attempt) => {
+          attempts.push(attempt);
+        },
+      });
+      // Core numbers the messages of each catalog by itself, without those it can't read. Only their outcomes tell which those are.
+      const numbered = batch.filter(({ name }) => {
+        const outcome = outcomes.get(name);
+        return outcome?.status !== "failed" || !outcome.codes.includes("INVALID_SOURCE_MESSAGE");
+      });
+      for (const attempt of attempts) {
+        const segments = attempt.segments.flatMap(({ id }) => numbered[Number(id.slice(CATALOG_ID.length))] ?? []);
+        onAttempt?.({ ...attempt, segments }, batch);
+      }
+      return [...outcomes];
+    }),
   );
-  return new Map(translated.flatMap(({ outcomes }) => [...(outcomes ?? [])]));
+  return new Map(translated.flat());
 }
+
+/** What Core puts before a message's number in its catalog. */
+const CATALOG_ID = "catalog:";
 
 /** Core's two limits for one call, on tokens and on messages, applied together: never more calls than Core would send. */
 function catalogBatches(texts: SourceText[], inputTokenBudget: number): SourceText[][] {
@@ -561,7 +590,7 @@ function catalogBatches(texts: SourceText[], inputTokenBudget: number): SourceTe
   let batch: SourceText[] = [];
   let tokens = 0;
   for (const text of texts) {
-    const sizeAs = (index: number): number => estimateInputTokens([{ ...text, id: `catalog:${index}` }]);
+    const sizeAs = (index: number): number => estimateInputTokens([{ ...text, id: `${CATALOG_ID}${index}` }]);
     if (batches.length === 0 || batch.length === DEFAULT_UI_STRING_BATCH_SIZE || tokens + sizeAs(batch.length) > inputTokenBudget) {
       batch = [];
       batches.push(batch);

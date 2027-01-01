@@ -419,7 +419,7 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
         acquire = (call) => (call.model === "gamma" ? busyAfterWaiting(call) : world.capacity.acquireImmediate(call));
         const sent = await send(GALLERY);
         expect(sent).toMatchObject({ status: 500, retryAfter: null, answer: { code: "TRANSLATION_FAILED", usage: { calls: 4 } } });
-        expect(codes(sent)).toEqual(["CAPACITY_UNAVAILABLE"]);
+        expect(codes(sent)).toEqual(["PROVIDER_ERROR", "CAPACITY_UNAVAILABLE"]);
         expect(sent.answer.retryAfterSeconds).toBe(5);
       });
     });
@@ -845,6 +845,12 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
             if (sent.answer.status === "failed") expect(onlyWithoutSlot && mine.length === 0, context).toBe(false);
           }
           if (sent.answer.usage) expect(sent.answer.usage.calls, context).toBe(mine.length);
+          for (const [locale, { errors }] of Object.entries(sent.answer.results ?? {}))
+            for (const { segment } of errors) {
+              const found = errors.filter((error) => error.segment === segment).map(({ code }) => code);
+              const carried = mine.filter(({ target, text }) => target === locale && text.startsWith(`${tag}${segment ?? ""} `));
+              if (found.join() === "CAPACITY_UNAVAILABLE") expect(carried, `${context}: ${locale} ${segment} was sent`).toHaveLength(0);
+            }
         }
         everyStep = [];
         // Somebody who left can have an ask out for up to 25 s.

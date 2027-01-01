@@ -69,8 +69,6 @@ export interface ModelPermits {
   /** Throws when asking would get a certain no. */
   check(prompt: Prompt): void;
   ask(prompt: Prompt, signal: AbortSignal | undefined): Promise<HeldPermit>;
-  /** Why the call failed, after `error`. When it is only too large for this model, that is what the model before it said. */
-  reasonFor(prompt: Prompt, error: unknown): unknown;
 }
 
 /** A call that got no slot, with the model ids of its chain. */
@@ -118,8 +116,6 @@ export function createPermits(
   let budgetMs = timeMs * WAIT_SHARE;
   let countedAt = 0;
   let waiters = 0;
-  /** What each call last failed with, by locale and prompt. */
-  const lastErrors = new Map<string, unknown>();
   /** The first permit, until a call takes it. Of the chain's first `passed` models, each has sent one call on to its model. */
   let first: { locale: string; modelId: string; tokens: number; permit: HeldPermit; leave: Leave; passed: number } | undefined;
   /** True once the wait for the first permit was in vain. Then no call asks any more. */
@@ -375,30 +371,17 @@ export function createPermits(
       if (isTurnedAway || (hasFallback(tokens) && budgetMs <= 0)) throw new NoSlotError(modelId, "busy");
       throwIfClosed(modelId, tokens, end);
     };
-    const reasonFor = ({ systemPrompt, userPrompt }: Prompt, error: unknown): unknown => {
-      // A message's hint is only in the system prompt.
-      const key = `${locale} ${systemPrompt} ${userPrompt}`;
-      const isTooLarge = error instanceof NoSlotError && error.reason === "too-large";
-      const reason = isTooLarge && lastErrors.has(key) ? lastErrors.get(key) : error;
-      lastErrors.set(key, reason);
-      return reason;
-    };
     return {
       check,
-      reasonFor,
       takeFirst(prompt) {
         if (first?.locale !== locale || callTokensOf(prompt) > first.tokens || index < first.passed) {
-          try {
-            check(prompt);
-          } catch (error) {
-            throw reasonFor(prompt, error);
-          }
+          check(prompt);
           return undefined;
         }
         // The permit is for a later model of the chain, because this one had no slot. One call goes there for it.
         if (first.modelId !== modelId) {
           first.passed = index + 1;
-          throw reasonFor(prompt, new NoSlotError(modelId, "busy"));
+          throw new NoSlotError(modelId, "busy");
         }
         const mine = first;
         first = undefined;

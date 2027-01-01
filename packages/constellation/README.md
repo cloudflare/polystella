@@ -537,7 +537,7 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 | `503`  | `CAPACITY_UNAVAILABLE`                                                                                                                                                                                                 | No call could start in time, because the installation [shares its AI capacity](#sharing-the-ais-capacity). Nothing was sent, so nothing was paid. Send the same request again after `Retry-After` seconds.              |
 | `504`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time, or try again later when `error` says so. A `504` without `results` ended before any call, so nothing was paid. |
 
-**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again, unless `error` says to try again later: then only the provider's rate limit used up the time, or it was over before any call could start. If that keeps happening, send fewer texts: the app may need too long to read them. A `503` `CAPACITY_UNAVAILABLE` is the one to send again as it is, after `Retry-After` seconds and not sooner: it paid nothing. A `500` can have `retryAfterSeconds` too, for the texts that got no turn, but calls for others can have been sent, so repeating it can pay again.
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again, unless `error` says to try again later: then only the provider's rate limit used up the time, or it was over before any call could start. If that keeps happening, send fewer texts: the app may need too long to read them. A `503` `CAPACITY_UNAVAILABLE` is the one to send again as it is, after `Retry-After` seconds and not sooner: it paid nothing. A `500` can have `retryAfterSeconds` too, when a text got no turn. But calls can have been sent, also for that text, so repeating it can pay again.
 
 **Behind Cloudflare, an app on Node can lose the body of a `504`.** Cloudflare may put [its own error page](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504/) in its place, so the caller sees the status but not why. The app's log still has the record with `DEADLINE_EXCEEDED`. A partial result is a normal `200` and isn't affected.
 
@@ -745,6 +745,16 @@ People and jobs share each limit of a pool in the same proportion as the slots: 
 A repeat that gets a kept answer, and a request that is refused, need no slot.
 
 **When to try again** is in `retryAfterSeconds` in the body, whenever a text has `CAPACITY_UNAVAILABLE`, whatever the status. A `503` has the same number in `Retry-After`. It is the time until a limit per minute opens again, or until the end of the pause your provider asked for, which can be hours. For each text the first model of its chain to open counts, and then the text that waits longest. When only the slots are taken, nobody knows, and it is 5 seconds. After a `503` or `500`, repeat with the same [`Idempotency-Key`](#repeating-a-request). A `200` is kept, so send its missing texts with a new one.
+
+**A text can have several errors.** Before you choose what to send again, group `errors` by locale and `segment`. A text whose only code is `CAPACITY_UNAVAILABLE` wasn't sent to a model in this request. With another code beside it, it may have been sent and paid, so sending it again can cost again. Sending a text that wasn't sent is a normal, paid call.
+
+```js
+// For each locale on its own: the same segment in another locale is another text.
+const notSent = ({ errors }) => {
+  const others = new Set(errors.filter((e) => e.code !== "CAPACITY_UNAVAILABLE").map((e) => e.segment));
+  return errors.map((e) => e.segment).filter((segment) => !others.has(segment));
+};
+```
 
 **What it costs.** Counted on a local Workers runtime, for one call to the AI:
 

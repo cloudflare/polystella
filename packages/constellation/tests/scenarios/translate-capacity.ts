@@ -119,6 +119,8 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
     let store: SqlDatabase;
     let snapshots: SnapshotStore;
     let secret: string;
+    /** Of an account that may also read the glossary. */
+    let readerSecret: string;
     let world: CapacityWorld;
     let app: Constellation;
     let provider: (call: Call) => string | Promise<string>;
@@ -248,10 +250,16 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
       }
     }
 
-    function start(body: object, { key, on = app, signal }: { key?: string; on?: Constellation; signal?: AbortSignal } = {}): Running {
+    interface Sender {
+      key?: string;
+      on?: Constellation;
+      signal?: AbortSignal;
+      as?: string;
+    }
+    function start(body: object, { key, on = app, signal, as = secret }: Sender = {}): Running {
       const running: Running = {};
       const sentAt = Date.now();
-      const headers = { ...JSON_BODY, authorization: `Bearer ${secret}`, ...(key === undefined ? {} : { "idempotency-key": key }) };
+      const headers = { ...JSON_BODY, authorization: `Bearer ${as}`, ...(key === undefined ? {} : { "idempotency-key": key }) };
       const request = new Request(`${ORIGIN}/api/v1/translate`, {
         method: "POST",
         headers,
@@ -358,7 +366,16 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
       capacityIsOn = false;
       app = build();
       const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
-      const items = [{ after: project("bookshop") }, { after: project("library") }, { after: project("archive") }];
+      const basket = {
+        id: "basket",
+        scope: { project: "shared", source: "all", locale: "fr-FR" },
+        source: "Basket",
+        translation: "Panier",
+      };
+      const items = [
+        ...["bookshop", "library", "archive"].map((id) => ({ after: project(id) })),
+        { after: { kind: "term", value: basket } satisfies Entity },
+      ];
       const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as EverythingAnswer;
       await admin("/api/publish", { drafts, note: "" });
       const scope = { source: "all", locale: "global" };
@@ -372,6 +389,9 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
       const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
       const account = (await admin("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
       secret = account.key.secret;
+      const reading = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
+      const reader = (await admin("/api/service-accounts", { name: "Reader", grants: reading, key: { name: "Reader" } })) as typeof account;
+      readerSecret = reader.key.secret;
       capacityIsOn = true;
     });
     beforeEach(async () => {
@@ -902,7 +922,7 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         };
         const sent = await send(body);
         expect(sent.answer.results?.["fr-FR"]?.errors.map(({ code, segment }) => [segment, code])).toEqual([
-          ...range(7).map((index) => [`same${index + 1}`, "CAPACITY_UNAVAILABLE"]),
+          ...range(7).flatMap((index) => ["OUTPUT_TOO_LONG", "CAPACITY_UNAVAILABLE"].map((code) => [`same${index + 1}`, code])),
           ["long", "OUTPUT_TOO_LONG"],
         ]);
         // Gamma can never take the first call, which a repeat starts with. The others said 90 seconds after 1 and 2 seconds.
@@ -1018,6 +1038,11 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         const sent = await send({ ...WITH_FALLBACK, targetLocales: LOCALES });
         isFailed(sent);
         expect(calls.map(({ model }) => model)).toEqual(["beta"]);
+        expect(LOCALES.map((locale) => codes(sent, locale))).toEqual([
+          ["PROVIDER_ERROR", "CAPACITY_UNAVAILABLE"],
+          ["CAPACITY_UNAVAILABLE"],
+          ["CAPACITY_UNAVAILABLE"],
+        ]);
       });
 
       const lost = (): never => {
@@ -1045,6 +1070,274 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         provider = (call) => call.reply();
         acquire = (call) => world.capacity.acquireImmediate(call);
         expect((await send(BOTH, { key: "sent" })).answer).toMatchObject({ status: "success" });
+      });
+    });
+
+    describe("with only CAPACITY_UNAVAILABLE for a text know that it was never sent", () => {
+      type Provider = (call: Call) => Promise<string> | string;
+      const PARTS = "First part\n\nSecond part";
+      const NO_SLOT = "CAPACITY_UNAVAILABLE";
+      const down: Provider = () => {
+        throw providerError({ kind: "down", status: 502 });
+      };
+      const tooLong: Provider = (call) => {
+        throw new OutputExhaustedError({ modelId: call.model, maxTokens: 1 });
+      };
+      const rejected: Provider = (call) => call.reply().replaceAll("{{name}}", "");
+      const answers: Provider = (call) => call.reply();
+      /** Too long together, and then each part on its own. */
+      const oneByOne =
+        (part: Provider): Provider =>
+        (call) =>
+          /First[^]*Second/.test(call.text) ? tooLong(call) : part(call);
+      /** One provider after another, the last one for every further call. */
+      const inTurn =
+        (...providers: Provider[]): Provider =>
+        (call) =>
+          (providers[Math.min(calls.length, providers.length) - 1] as Provider)(call);
+      const noSlotAt =
+        (model: string): typeof acquire =>
+        (call) =>
+          call.model === model ? busyAfterWaiting(call) : world.capacity.acquireImmediate(call);
+      /** By locale and segment: the codes of its errors, and how many calls really carried it. Each word is only in that segment. */
+      const told = ({ answer }: Sent, words: Record<string, string>): Record<string, Record<string, [string, number]>> =>
+        Object.fromEntries(
+          Object.entries(answer.results ?? {}).map(([locale, { errors }]) => [
+            locale,
+            Object.fromEntries(
+              Object.entries(words).map(([segment, word]) => [
+                segment,
+                [
+                  errors.flatMap((error) => (error.segment === segment ? [error.code] : [])).join(" + "),
+                  calls.filter(({ target, text }) => target === locale && text.includes(word)).length,
+                ],
+              ]),
+            ),
+          ]),
+        );
+
+      interface Case {
+        body?: object;
+        acquire?: () => typeof acquire;
+        provider: Provider;
+        status: number;
+        words?: Record<string, string>;
+        expected: Record<string, Record<string, [string, number]>>;
+      }
+      const fr = (codesOfText: string, sentCalls: number): Case["expected"] => ({ "fr-FR": { 1: [codesOfText, sentCalls] } });
+      const MESSAGES = { format: "catalog", messageSyntax: "icu" };
+      const CASES: Record<string, Case> = {
+        "sent and failed, then no slot": {
+          acquire: () => onlyFirst(1),
+          provider: down,
+          status: 500,
+          expected: fr(`PROVIDER_ERROR + ${NO_SLOT}`, 1),
+        },
+        "no slot, then the next model fails": {
+          body: WITH_FALLBACK,
+          acquire: () => noSlotAt("alpha"),
+          provider: down,
+          status: 500,
+          expected: fr(`PROVIDER_ERROR + ${NO_SLOT}`, 2),
+        },
+        "no slot, then the next model's replies are rejected": {
+          body: { ...WITH_FALLBACK, content: "Hello {{name}}" },
+          acquire: () => noSlotAt("alpha"),
+          provider: rejected,
+          status: 500,
+          expected: fr(`PLACEHOLDER_MISMATCH + ${NO_SLOT}`, 2),
+        },
+        "a timeout, then no slot": {
+          acquire: () => onlyFirst(1),
+          provider: () => {
+            throw Object.assign(new Error("Too slow"), { name: "ProviderTimeoutError" });
+          },
+          status: 500,
+          expected: fr(`PROVIDER_ERROR + ${NO_SLOT}`, 1),
+        },
+        "a broken reply, then no slot": {
+          acquire: () => onlyFirst(1),
+          provider: () => "",
+          status: 500,
+          expected: fr(`INCOMPLETE_REPLY + ${NO_SLOT}`, 1),
+        },
+        "a rejected reply, then no slot": {
+          body: { ...HELLO, content: "Hello {{name}}" },
+          acquire: () => onlyFirst(1),
+          provider: rejected,
+          status: 500,
+          expected: fr(`PLACEHOLDER_MISMATCH + ${NO_SLOT}`, 1),
+        },
+        "a rejected reply, an error, then no slot": {
+          body: { ...HELLO, content: "Hello {{name}}" },
+          acquire: () => onlyFirst(2),
+          provider: inTurn(rejected, down),
+          status: 500,
+          expected: fr(`PLACEHOLDER_MISMATCH + PROVIDER_ERROR + ${NO_SLOT}`, 2),
+        },
+        "an error that a later call made up for, whose reply is rejected, then no slot": {
+          body: { ...HELLO, content: "Hello {{name}}" },
+          acquire: () => onlyFirst(2),
+          provider: inTurn(down, rejected),
+          status: 500,
+          expected: fr(`PLACEHOLDER_MISMATCH + ${NO_SLOT}`, 2),
+        },
+        "too long together, and a slot for only one part": {
+          body: { ...HELLO, content: PARTS },
+          acquire: () => onlyFirst(2),
+          provider: oneByOne(answers),
+          status: 200,
+          words: { 1: "First", 2: "Second" },
+          expected: { "fr-FR": { 1: ["", 2], 2: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1] } },
+        },
+        "too long together, and no slot for the first part, so none is asked for the second": {
+          body: { ...HELLO, content: PARTS },
+          acquire: () => onlyFirst(1),
+          provider: oneByOne(answers),
+          status: 500,
+          words: { 1: "First", 2: "Second" },
+          expected: { "fr-FR": { 1: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1], 2: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1] } },
+        },
+        "a part of a catalog, behind a message that can't be read": {
+          body: { ...HELLO, ...MESSAGES, content: { broken: "{broken", a: "First part", b: "Second part" } },
+          acquire: () => onlyFirst(2),
+          provider: oneByOne(answers),
+          status: 200,
+          words: { broken: "{broken", a: "First", b: "Second" },
+          expected: { "fr-FR": { broken: ["INVALID_SOURCE_MESSAGE", 0], a: ["", 2], b: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1] } },
+        },
+        "a part of a catalog, and the other part keeps its own reason": {
+          body: { ...HELLO, format: "catalog", content: { a: "First {{name}}", b: "Second part" } },
+          acquire: () => onlyFirst(2),
+          provider: oneByOne(rejected),
+          status: 500,
+          words: { a: "First", b: "Second" },
+          expected: { "fr-FR": { a: ["PLACEHOLDER_MISMATCH", 2], b: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1] } },
+        },
+        "one language sent, another one not, and the text has the same name": {
+          body: { ...HELLO, targetLocales: ["fr-FR", "pt-PT"] },
+          acquire: () => onlyFirst(1),
+          provider: down,
+          status: 500,
+          expected: { ...fr(`PROVIDER_ERROR + ${NO_SLOT}`, 1), "pt-PT": { 1: [NO_SLOT, 0] } },
+        },
+        "three languages: one finished, one failed, one never sent": {
+          body: { ...HELLO, project: "archive", targetLocales: ["fr-FR", "pt-PT", "de-DE"] },
+          acquire: () => noSlotAt("zeta"),
+          provider: (call) => (call.target === "de-DE" ? call.reply() : down(call)),
+          status: 200,
+          expected: { ...fr("PROVIDER_ERROR", 5), "pt-PT": { 1: [NO_SLOT, 0] }, "de-DE": { 1: ["", 1] } },
+        },
+        "no slot, then too long for the next model: no longer a 413": {
+          body: { ...WITH_FALLBACK, content: PARTS },
+          acquire: () => noSlotAt("alpha"),
+          provider: tooLong,
+          status: 500,
+          words: { 1: "First", 2: "Second" },
+          expected: { "fr-FR": { 1: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1], 2: [`OUTPUT_TOO_LONG + ${NO_SLOT}`, 1] } },
+        },
+        "always a slot, and too long: the 413 as before": {
+          body: { ...WITH_FALLBACK, content: PARTS },
+          provider: tooLong,
+          status: 413,
+          words: { 1: "First", 2: "Second" },
+          expected: { "fr-FR": { 1: ["OUTPUT_TOO_LONG", 3], 2: ["OUTPUT_TOO_LONG", 1] } },
+        },
+        "always a slot, and an error that a later call made up for": {
+          provider: inTurn(down, answers),
+          status: 200,
+          expected: fr("", 2),
+        },
+        "always a slot, and an error before a rejected reply": {
+          body: { ...HELLO, content: "Hello {{name}}" },
+          provider: inTurn(down, rejected),
+          status: 500,
+          expected: fr("PLACEHOLDER_MISMATCH", 3),
+        },
+        "always a slot, and an error right before time runs out": {
+          provider: async (call) => {
+            await wait(STOP_AT - 100);
+            return down(call);
+          },
+          status: 504,
+          expected: fr("DEADLINE_EXCEEDED", 1),
+        },
+      };
+
+      it.each(Object.entries(CASES))("%s", async (_, { body = HELLO, acquire: slots, provider: how, status, words, expected }) => {
+        await begin();
+        if (slots) acquire = slots();
+        provider = how;
+        const sent = await send(body);
+        expect(told(sent, words ?? { 1: "Hello" })).toEqual(expected);
+        expect([sent.status, sent.retryAfter]).toEqual([status, null]);
+        const texts = Object.values(expected).flatMap((locale) => Object.values(locale));
+        for (const [found, count] of texts) if (found === NO_SLOT) expect(count).toBe(0);
+        const isWaiting = texts.some(([found]) => found.includes(NO_SLOT));
+        expect(sent.answer.retryAfterSeconds).toEqual(isWaiting ? expect.any(Number) : undefined);
+      });
+
+      it("nothing sent at all: only that code, and the 503", async () => {
+        await begin();
+        acquire = busyAfterWaiting;
+        const refused = await send({ ...WITH_FALLBACK, content: PARTS, targetLocales: LOCALES });
+        isTryAgain(refused);
+        expect([refused.answer.results, calls.length]).toEqual([undefined, 0]);
+
+        // The same with results: the first permit is over before its call.
+        await begin({ permitMs: 2 * SECOND });
+        asks = [];
+        acquire = async (call) => {
+          if (asks.length > 1) return busyAfterWaiting(call);
+          const answer = await world.capacity.acquireImmediate(call);
+          vi.setSystemTime(Date.now() + 2 * SECOND);
+          return answer;
+        };
+        const late = await send({ ...HELLO, content: PARTS });
+        isTryAgain(late);
+        expect(told(late, { 1: "First", 2: "Second" })).toEqual({ "fr-FR": { 1: [NO_SLOT, 0], 2: [NO_SLOT, 0] } });
+      });
+
+      it("also when the provider refused the model for another text before this one was sent", async () => {
+        await begin();
+        acquire = noSlotAt("beta");
+        provider = (call) => {
+          throw new PermanentProviderError(SECRET_WORDS, { cause: new ModelUnavailableError(call.model) });
+        };
+        const sent = await send({ ...WITH_FALLBACK, content: paragraphs(8) });
+        isFailed(sent);
+        const words = Object.fromEntries(range(8).map((index) => [index + 1, `${index + 1} word`]));
+        const found = Object.values(told(sent, words)["fr-FR"] ?? {}).map((text) => text.join(" "));
+        expect(found).toHaveLength(8);
+        expect(new Set(found)).toEqual(new Set([`PROVIDER_ERROR + ${NO_SLOT} 1`, `${NO_SLOT} 0`]));
+      });
+
+      const SENTENCE = "Your Basket opens every morning at nine.";
+      it.each([
+        ["a paragraph", { content: SENTENCE }, "1"],
+        ["a message", { content: { a: SENTENCE }, format: "catalog" }, "a"],
+      ])("and still see which glossary entry %s missed before that, if they may read it", async (_, content, segment) => {
+        const details = ['"Basket" must be translated as "Panier"'];
+        const errorsOf = ({ answer }: Sent) => answer.results?.["fr-FR"]?.errors.map(({ message: _message, ...error }) => error);
+        await begin();
+        for (const [slots, body, how, codesBefore] of [
+          [onlyFirst(1), HELLO, answers, []],
+          [noSlotAt("alpha"), WITH_FALLBACK, answers, []],
+          [onlyFirst(1), HELLO, (call: Call) => call.reply().replace("fr-FR: ", ""), ["UNTRANSLATED"]],
+        ] as [typeof acquire, object, Provider, string[]][]) {
+          for (const as of [readerSecret, secret]) {
+            asks = [];
+            acquire = slots;
+            provider = how;
+            const sent = await send({ ...body, ...content }, { as });
+            isFailed(sent);
+            expect(errorsOf(sent)).toEqual([
+              { code: "GLOSSARY_MISMATCH", segment, ...(as === readerSecret ? { details } : {}) },
+              ...[...codesBefore, NO_SLOT].map((code) => ({ code, segment })),
+            ]);
+            if (as === secret) expect(JSON.stringify(sent.answer)).not.toContain("Panier");
+          }
+        }
       });
     });
 
@@ -1126,7 +1419,7 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         const sent = await send(HELLO, { key: "order-2" });
         isFailed(sent);
         expect(sent.answer).toMatchObject({ status: "failed", results: { "fr-FR": { status: "failed" } }, usage: { calls: 1 } });
-        expect(codes(sent)).toEqual(["CAPACITY_UNAVAILABLE"]);
+        expect(codes(sent)).toEqual(["PROVIDER_ERROR", "CAPACITY_UNAVAILABLE"]);
 
         provider = (call) => call.reply();
         acquire = (call) => world.capacity.acquireImmediate(call);

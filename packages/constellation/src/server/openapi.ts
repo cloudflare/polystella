@@ -77,7 +77,9 @@ const PROBLEM_MEANINGS: Record<TranslationProblemCode, string> = {
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply.",
   SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call.",
   DEADLINE_EXCEEDED: "Time ran out before this text was translated.",
-  CAPACITY_UNAVAILABLE: "No call to a model could start in time for this text. Send it again later.",
+  CAPACITY_UNAVAILABLE:
+    "A call to a model couldn't start in time for this text. When this is the only code a text has in a locale, the text wasn't sent " +
+    "to a model in this request, not even as part of a larger batch. With another code beside it, it may have been sent and paid.",
   PROVIDER_ERROR: "The model provider couldn't answer.",
   STRUCTURE_CHANGED: "The translated document no longer has the structure it was sent with, so the locale has no content.",
   NO_GLOSSARY: "A warning: the release has no glossary for this locale, so none was used.",

@@ -69,7 +69,10 @@ export function providerErrorsOf(calls: readonly ProviderCall[]): Record<string,
   return counts;
 }
 
-function errorKind(error: unknown): string {
+/** What a call has as its provider error's code when an earlier one of its locale was refused for good, so it wasn't sent. */
+export const REFUSED_BEFORE = "constellation:refused-before";
+
+export function errorKind(error: unknown): string {
   if (isOutputExhaustedError(error)) return "output_limit";
   if (!(error instanceof Error)) return "other";
   if (error.name === "ProviderTimeoutError") return "timeout";
@@ -169,13 +172,12 @@ export const meteredTranslator = (
         if (!isPermanentProviderError(error)) throw error;
         // Core ends the whole locale on a permanent error, throwing away paragraphs already paid for. As an ordinary error
         // it fails only these paragraphs, and asking again gets the same answer without another call.
-        const unavailable = isModelUnavailableError(error.cause);
-        const refusal = new Error("The provider refused the request", { cause: unavailable ? error.cause : undefined });
-        refused.set(unavailable ? modelId : userPrompt, refusal);
-        throw refusal;
+        const cause = isModelUnavailableError(error.cause) ? error.cause : undefined;
+        const unsent = new Error("The provider refused an earlier call", { cause });
+        const providerError = { kind: "refused", code: REFUSED_BEFORE };
+        refused.set(cause ? modelId : userPrompt, Object.assign(unsent, { providerError }));
+        throw new Error("The provider refused the request", { cause });
       }
-    } catch (error) {
-      throw permits ? permits.reasonFor(prompt, error) : error;
     } finally {
       const { inputTokens = 0, outputTokens = 0 } = call.info ?? {};
       permit?.giveBack({ tokens: inputTokens + outputTokens, retryAfterMs });
