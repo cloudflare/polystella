@@ -14,6 +14,8 @@ const ROOT_ONLY_DEPENDENCIES: Record<string, string[]> = { constellation: ["@clo
 const ALLOWED_SUBPATHS = ["adapters", "catalog/translate", "providers"].map((subpath) => `@cloudflare/polystella-core/${subpath}`);
 /** Other directories that ship or bundle the package, where the root-only rule applies too. */
 const ROOT_ONLY_EXTRA_DIRECTORIES: Record<string, string[]> = { constellation: ["ui", "template"] };
+/** The one portable file that needs the Workers runtime. Only `/cloudflare/jobs` may load it, which no Node app does. */
+const WORKERS_ONLY_FILE = "packages/constellation/src/capacity/durable-object.ts";
 const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const FORBIDDEN_PACKAGES = new Set(["astro", "react", "react-dom", "satteri", "dotenv", "std-env", "wrangler"]);
@@ -43,7 +45,11 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
     for (const filePath of await listTypeScriptFiles(join(packageRoot, "src"))) {
       const source = await readFile(filePath, "utf8");
       const isCli = filePath.startsWith(cliRoot + "/") || filePath === cliRoot;
-      violations.push(...sourceViolations(source, relative(ROOT, filePath), manifest.name, declaredRuntimeDependencies, isCli));
+      violations.push(
+        ...sourceViolations(source, relative(ROOT, filePath), manifest.name, declaredRuntimeDependencies, isCli).filter(
+          (violation) => violation !== `${WORKERS_ONLY_FILE}: forbidden import cloudflare:workers`,
+        ),
+      );
       if (!isCli) {
         violations.push(...cliGraphViolations(source, filePath, cliRoot));
       }
@@ -68,28 +74,35 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
 });
 
 describe("packages/constellation web app", () => {
-  it("never bundles zod or the translation code", async () => {
+  it("never bundles zod, the translation code or the job storage", async () => {
     const root = join(ROOT, "packages/constellation");
+    const serverOnly = (target: string): boolean =>
+      ["src/translation/", "src/jobs/"].some((folder) => target.startsWith(join(root, folder))) &&
+      target !== join(root, "src/jobs/examples.js");
     const uiFiles = (await listTypeScriptFiles(join(root, "ui/src"))).filter((file) => !file.includes(".test."));
     // The root export and parse.ts are what the app shares with the server.
-    const pending = [...uiFiles, join(root, "src/index.ts"), join(root, "src/server/parse.ts")];
-    const reached = new Set<string>();
-    const violations: string[] = [];
-    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-      if (reached.has(file)) continue;
-      reached.add(file);
-      for (const { specifier, runtime } of collectModuleReferences(await readFile(file, "utf8"), file)) {
-        if (!runtime) continue;
-        const target = resolve(dirname(file), specifier);
-        if (packageNameFromSpecifier(specifier) === "zod" || target.startsWith(join(root, "src/translation/")))
-          violations.push(`${relative(ROOT, file)}: ${specifier}`);
-        if (!specifier.startsWith(".")) continue;
-        const source = [target.replace(/\.js$/, ".ts"), target.replace(/\.js$/, ".tsx")].find((candidate) => ts.sys.fileExists(candidate));
-        if (source !== undefined) pending.push(source);
-      }
-    }
-    expect(reached).toContain(join(root, "src/model.ts"));
+    const reached = await runtimeImports([...uiFiles, join(root, "src/index.ts"), join(root, "src/server/parse.ts")]);
+    const violations = [...reached].flatMap(([file, specifiers]) =>
+      specifiers
+        .filter((specifier) => packageNameFromSpecifier(specifier) === "zod" || serverOnly(resolve(dirname(file), specifier)))
+        .map((specifier) => `${relative(ROOT, file)}: ${specifier}`),
+    );
+    expect([...reached.keys()]).toContain(join(root, "src/model.ts"));
     expect(violations).toEqual([]);
+  });
+});
+
+describe("packages/constellation entry points", () => {
+  it("need the Workers runtime only in /cloudflare/jobs", async () => {
+    const root = join(ROOT, "packages/constellation");
+    const { exports } = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { exports: Record<string, { default: string }> };
+    const needWorkers: string[] = [];
+    for (const [entry, target] of Object.entries(exports)) {
+      const reached = await runtimeImports([join(root, target.default.replace("dist/", "src/").replace(/\.js$/, ".ts"))]);
+      if ([...reached.values()].flat().some((specifier) => specifier.startsWith("cloudflare:"))) needWorkers.push(entry);
+    }
+    expect(Object.keys(exports)).toEqual([".", "./server", "./cloudflare", "./cloudflare/jobs", "./node"]);
+    expect(needWorkers).toEqual(["./cloudflare/jobs"]);
   });
 });
 
@@ -154,6 +167,24 @@ describe("boundary analyzer regressions", () => {
     expect(sourceViolations(source, "fixture.ts", "test-package", dependencies)).toEqual([]);
   });
 });
+
+/** Every file the entries load, with what each of them imports at run time. */
+async function runtimeImports(entries: string[]): Promise<Map<string, string[]>> {
+  const reached = new Map<string, string[]>();
+  const pending = [...entries];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (reached.has(file)) continue;
+    const references = collectModuleReferences(await readFile(file, "utf8"), file).filter(({ runtime }) => runtime);
+    const specifiers = references.map(({ specifier }) => specifier);
+    reached.set(file, specifiers);
+    for (const specifier of specifiers.filter((specifier) => specifier.startsWith("."))) {
+      const target = resolve(dirname(file), specifier);
+      const source = [target.replace(/\.js$/, ".ts"), target.replace(/\.js$/, ".tsx")].find((candidate) => ts.sys.fileExists(candidate));
+      if (source !== undefined) pending.push(source);
+    }
+  }
+  return reached;
+}
 
 async function listTypeScriptFiles(directory: string): Promise<string[]> {
   const files: string[] = [];

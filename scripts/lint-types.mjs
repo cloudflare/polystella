@@ -14,6 +14,7 @@ const projects = [
   "packages/astro/tsconfig.json",
   "packages/constellation/tsconfig.json",
   "packages/constellation/ui/tsconfig.json",
+  "packages/constellation/workspace/tsconfig.json",
 ];
 
 const files = new Set();
