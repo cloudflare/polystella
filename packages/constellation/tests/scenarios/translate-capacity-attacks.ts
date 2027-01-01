@@ -65,6 +65,9 @@ const HELLO = { project: "bookshop", content: "Hello", targetLocales: ["fr-FR"] 
 const LIBRARY = { ...HELLO, project: "library" };
 /** Chain alpha, beta, gamma. */
 const GALLERY = { ...HELLO, project: "gallery" };
+const FIVE_MODELS = ["alpha", "beta", "gamma", "delta", "epsilon"];
+/** Chain of all five, and of the first four for pt-PT. */
+const MUSEUM = { ...HELLO, project: "museum" };
 /** fr-FR uses alpha, pt-PT uses beta. */
 const ATLAS = { ...HELLO, project: "atlas", targetLocales: ["fr-FR", "pt-PT"] };
 const SECRET_WORDS = "PROVIDER-WORDS account 1234";
@@ -143,7 +146,7 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
         snapshots: storage.snapshots,
         admins: [ADMIN],
         identity: async () => ({ email: ADMIN }),
-        models: { available: [{ id: "alpha" }, { id: "beta" }, { id: "gamma" }] },
+        models: { available: FIVE_MODELS.map((id) => ({ id })) },
         translationLimits: { documentBytes: 1_000_000 },
         log: (record) => logged.push(JSON.parse(JSON.stringify(record)) as Logged),
         waitUntil: (work) => background.push(work),
@@ -240,7 +243,7 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
     /** As soon as one model has a pool, each of them needs one. */
     const begin = async ({ pools, ...limits }: Partial<CapacityLimits> = {}): Promise<void> => {
       const isIn = (model: string): boolean => Object.values(pools ?? {}).some(({ models }) => models?.includes(model));
-      const others = Object.fromEntries(["alpha", "beta", "gamma"].flatMap((model) => (isIn(model) ? [] : [[model, {}]])));
+      const others = Object.fromEntries(FIVE_MODELS.flatMap((model) => (isIn(model) ? [] : [[model, {}]])));
       world = await host.startCapacity(pools ? { ...limits, pools: { ...others, ...pools } } : limits);
     };
     async function takeEverything({ model = "alpha", tokens = 1 } = {}): Promise<() => Promise<void>> {
@@ -294,13 +297,15 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
       capacityIsOn = false;
       app = build();
       const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
-      const items = ["bookshop", "library", "gallery", "atlas"].map((id) => ({ after: project(id) }));
+      const items = ["bookshop", "library", "gallery", "museum", "atlas"].map((id) => ({ after: project(id) }));
       const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as EverythingAnswer;
       await admin("/api/publish", { drafts, note: "" });
       const set = (id: string, locale: string, chain: string[]) =>
         admin("/api/model-settings", { scope: { project: id, source: "all", locale }, settings: { chain }, revision: 0 });
       await set("library", "global", ["alpha", "beta"]);
       await set("gallery", "global", ["alpha", "beta", "gamma"]);
+      await set("museum", "global", FIVE_MODELS);
+      await set("museum", "pt-PT", FIVE_MODELS.slice(0, 4));
       await set("atlas", "pt-PT", ["beta"]);
       const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
       const account = (await admin("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
@@ -375,10 +380,294 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
         expect(sent).toMatchObject({ status: 503, retryAfter: "5", answer: { code: "CAPACITY_UNAVAILABLE" } });
         expect(sent.tookMs).toBe(ASKED);
         expect(asks.map(({ model, waitMs }) => [model, waitMs])).toEqual([
-          ["alpha", ASKED],
-          ["beta", 0],
+          ["alpha", ASKED - 500],
+          ["beta", 500],
         ]);
         expect(calls).toEqual([]);
+      });
+    });
+
+    describe("the time that a wait keeps for answers", () => {
+      const THREE_LOCALES = { ...LIBRARY, content: `${paragraphs(2)}\n\n${"word ".repeat(700).trim()}`, targetLocales: LOCALES };
+      const asked = (): [string, number][] => asks.map(({ model, waitMs }) => [model, waitMs]);
+      const nobodyAnswers = (): void => {
+        acquire = () => never();
+      };
+      /** All slots of these models are taken. The others have enough. */
+      async function full(models: string[], limits: Partial<CapacityLimits> = {}): Promise<() => Promise<void>> {
+        await begin({ slots: 40, pools: Object.fromEntries(models.map((model) => [model, { callsAtOnce: 4 }])), ...limits });
+        const back: (() => Promise<void>)[] = [];
+        for (const model of models) back.push(await takeEverything({ model }));
+        return async () => {
+          for (const giveBack of back) await giveBack();
+        };
+      }
+      /** The real coordinator, with each answer `ms` on its way. */
+      const farAway =
+        (ms: number): typeof acquire =>
+        async (call) => {
+          const answer = await world.capacity.acquireImmediate(call);
+          await wait(ms);
+          return answer;
+        };
+
+      it.each<[what: string, body: object, waits: number[]]>([
+        ["one model", HELLO, [9_500]],
+        ["two", LIBRARY, [9_000, 500]],
+        ["three", GALLERY, [8_500, 500, 500]],
+        ["five", MUSEUM, [7_500, 500, 500, 500, 500]],
+        ["one for each of two locales", ATLAS, [9_000, 500]],
+        ["the same two for three locales and calls of two sizes", THREE_LOCALES, [9_000, 500]],
+      ])("is half a second for %s, and each is asked once", async (_, body, waits) => {
+        await full(FIVE_MODELS);
+        expect(await send(body)).toMatchObject({ status: 503, tookMs: ASKED, answer: { code: "CAPACITY_UNAVAILABLE" } });
+        expect(asked()).toEqual(waits.map((waitMs, index) => [FIVE_MODELS[index], waitMs]));
+        expect(calls).toEqual([]);
+      });
+
+      it.each<[ms: number, what: string, body: object, models: number]>([
+        [300, "two models", LIBRARY, 2],
+        [499, "two models", LIBRARY, 2],
+        [200, "three models", GALLERY, 3],
+        [499, "three models", GALLERY, 3],
+        [499, "five models", MUSEUM, 5],
+        [300, "two models, one for each locale", ATLAS, 2],
+        [300, "two models that three locales share", THREE_LOCALES, 2],
+      ])("is enough at %i ms for each answer: the last of %s gets the call", async (ms, _, body, count) => {
+        await full(FIVE_MODELS.slice(0, count - 1));
+        acquire = farAway(ms);
+        const sentAt = Date.now();
+        expect((await finish(start(body), 100)).status).toBe(200);
+        expect(asks.slice(0, count).map(({ model }) => model)).toEqual(FIVE_MODELS.slice(0, count));
+        expect(new Set(calls.map(({ model }) => model))).toEqual(new Set([FIVE_MODELS[count - 1]]));
+        expect((calls[0]?.at ?? Infinity) - sentAt).toBeLessThanOrEqual(FIRST_WAIT);
+      });
+
+      it("can be too short for slower answers: 503 after 10 seconds, and the slot that comes later goes back", async () => {
+        await full(["alpha"]);
+        const inUseByOthers = await inUse();
+        acquire = farAway(600);
+        expect(await finish(start(LIBRARY), 100)).toMatchObject({ status: 503, tookMs: FIRST_WAIT });
+        expect([asked(), calls]).toEqual([
+          [
+            ["alpha", 9_000],
+            ["beta", 0],
+          ],
+          [],
+        ]);
+        await pass(SECOND);
+        expect([granted.length, released.size, await inUse()]).toEqual([1, 1, inUseByOthers]);
+      });
+
+      it.each([
+        ["right at the end of its 9 seconds", 9_000, "alpha"],
+        ["a millisecond later", 9_001, "beta"],
+      ])("starts after them: a slot of the first of two models that is free %s", async (_, freeAfter, model) => {
+        const permitMs = 30 * SECOND;
+        await full(["alpha"], { permitMs });
+        await pass(permitMs - freeAfter);
+        const running = start(LIBRARY);
+        await pass(8_999, 8_999);
+        expect(calls).toEqual([]);
+        await pass(1);
+        expect(await finish(running)).toMatchObject({ status: 200, tookMs: 9_000 });
+        expect(calls.map((call) => call.model)).toEqual([model]);
+      });
+
+      it("doesn't turn everybody away when every model opens in that time: the last one is still waited for", async () => {
+        await begin();
+        for (const model of ["alpha", "beta"]) await providerAsksToWait(model, 9_200);
+        expect(await finish(start(ATLAS), 100)).toMatchObject({ status: 200, tookMs: 9_200, answer: { status: "success" } });
+        expect(asked().slice(0, 2)).toEqual([
+          ["alpha", 9_000],
+          ["beta", ASKED],
+        ]);
+      });
+
+      it("is no longer the first model's: 503 when only that one opens in it, unpaid, and the same key works after Retry-After", async () => {
+        await full(["beta"]);
+        await providerAsksToWait("alpha", 9_200);
+        const sent = await finish(start(LIBRARY, { key: "opens-late" }), 100);
+        expect(sent).toMatchObject({
+          status: 503,
+          tookMs: ASKED,
+          retryAfter: "1",
+          answer: { code: "CAPACITY_UNAVAILABLE", retryAfterSeconds: 1 },
+        });
+        expect(asked()).toEqual([
+          ["alpha", 9_000],
+          ["beta", ASKED],
+        ]);
+        expect([calls, granted]).toEqual([[], []]);
+
+        await pass(Number(sent.retryAfter) * SECOND);
+        expect(await finish(start(LIBRARY, { key: "opens-late" }), 100)).toMatchObject({ status: 200, tookMs: 0 });
+        expect(calls.map(({ model }) => model)).toEqual(["alpha"]);
+      });
+
+      it.each<[what: string, body: object, waits: number[]]>([
+        ["one model", HELLO, [1_500]],
+        ["two", LIBRARY, [1_000, 500]],
+        ["five", MUSEUM, [1_000, 0, 0, 0, 500]],
+      ])("is at most half of a short wait, for %s", async (_, body, waits) => {
+        await full(FIVE_MODELS);
+        const on = build({ translationLimits: { timeMs: 10 * SECOND } });
+        expect(await finish(start(body, { on }), 100)).toMatchObject({ status: 503, tookMs: 1_500 });
+        expect(asked()).toEqual(waits.map((waitMs, index) => [FIVE_MODELS[index], waitMs]));
+        nobodyAnswers();
+        expect(await finish(start(body, { on }), 100)).toMatchObject({ status: 503, tookMs: 2_000 });
+        // An ask that never ends would keep the work in the background for ever.
+        background = [];
+      });
+
+      it.each<[what: string, usedMs: number, slow: (until: Promise<void>) => Partial<ConstellationOptions>, endsAt: number]>([
+        [
+          "the limits took 7 seconds to come",
+          7 * SECOND,
+          (until) => {
+            status = () => until.then(() => world.capacity.status());
+            return {};
+          },
+          FIRST_WAIT,
+        ],
+        [
+          "the glossary took 41 seconds to read",
+          41 * SECOND,
+          (until) => ({ snapshots: { ...storage.snapshots, get: (key) => until.then(() => storage.snapshots.get(key)) } }),
+          44 * SECOND,
+        ],
+      ])("is at most half of the 3 seconds that are left when %s", async (_, usedMs, slow, endsAt) => {
+        await full(FIVE_MODELS);
+        for (const [answers, tookMs] of [
+          [true, endsAt - 500],
+          [false, endsAt],
+        ] as const) {
+          asks = [];
+          if (!answers) nobodyAnswers();
+          const on = build(slow(wait(usedMs)));
+          expect(await finish(start(MUSEUM, { on }), 100)).toMatchObject({ status: 503, tookMs });
+          const waits = answers ? [1_500, 0, 0, 500, 500] : [1_500];
+          expect(asked()).toEqual(waits.map((waitMs, index) => [FIVE_MODELS[index], waitMs]));
+        }
+        background = [];
+      });
+
+      it.each([
+        [1_000, 1],
+        [8_750, 2],
+        [9_250, 3],
+      ])("callers who leave after %i ms, at model %i of three: no further ask, and no slot stays taken", async (after, count) => {
+        const giveBack = await full(FIVE_MODELS);
+        const caller = new AbortController();
+        const running = start(GALLERY, { signal: caller.signal });
+        await pass(after, 250);
+        expect(asks).toHaveLength(count);
+        caller.abort();
+        expect((await finish(running)).status).toBe(499);
+        // Now the one they asked for last is free, and comes too late.
+        await giveBack();
+        await pass(20 * SECOND);
+        expect([asks.length, granted.length, released.size, calls.length]).toEqual([count, 1, 1, 0]);
+      });
+
+      it("is there in later waits too: a free model in the middle isn't passed over", async () => {
+        await begin();
+        acquire = async (call) => {
+          const answer = await (call.model === "beta" || asks.length === 1
+            ? world.capacity.acquireImmediate(call)
+            : busyAfterWaiting(call));
+          await wait(300);
+          return answer;
+        };
+        const sent = await finish(start({ ...GALLERY, content: paragraphs(2) }), 100);
+        expect(sent).toMatchObject({ status: 200, answer: { status: "success" } });
+        expect(calls.map(({ model }) => model)).toEqual(["alpha", "beta"]);
+        // Of the 9.7 seconds that are left, a second is for alpha's and beta's answers. Gamma is the last one, which waits longer.
+        expect(asked()).toEqual([
+          ["alpha", 8_500],
+          ["alpha", 8_700],
+          ["beta", 200],
+        ]);
+      });
+
+      it.each([
+        [400, "four", "gamma"],
+        [499, "four", "gamma"],
+        [300, "five", "delta"],
+        [499, "five", "delta"],
+      ])("and is enough there at %i ms for each answer: the last but one of %s models gets the call", async (ms, count, free) => {
+        await begin();
+        acquire = async (call) => {
+          if (asks.length === 1) return world.capacity.acquireImmediate(call);
+          const answer = await (call.model === free ? world.capacity.acquireImmediate(call) : busyAfterWaiting(call));
+          await wait(ms);
+          return answer;
+        };
+        const targetLocales = [count === "four" ? "pt-PT" : "fr-FR"];
+        const sent = await finish(start({ ...MUSEUM, content: paragraphs(2), targetLocales }), 50);
+        expect(sent).toMatchObject({ status: 200, answer: { status: "success" } });
+        expect(sent.tookMs).toBeLessThanOrEqual(FIRST_WAIT);
+        expect(calls.map(({ model }) => model)).toEqual(["alpha", free]);
+        expect(asks.slice(1).map(({ model }) => model)).toEqual(FIVE_MODELS.slice(0, FIVE_MODELS.indexOf(free) + 1));
+      });
+
+      it.each<[what: string, freeAfter: number, models: string[], waits: [string, number][]]>([
+        ["has a slot in that half", 250, ["alpha", "alpha"], []],
+        ["has none", Infinity, ["alpha", "beta"], [["beta", 0]]],
+      ])("and is at most half of the last second there, when the first of three models %s", async (_, freeAfter, models, more) => {
+        await begin();
+        acquire = async (call) => {
+          // The first slot takes 9 of the 10 seconds.
+          if (asks.length === 1) await wait(9_000);
+          else if (call.model === "alpha") {
+            await wait(Math.min(freeAfter, call.waitMs));
+            if (call.waitMs < freeAfter) return { granted: false, reason: "busy" };
+          }
+          return world.capacity.acquireImmediate(call);
+        };
+        const sent = await finish(start({ ...GALLERY, content: paragraphs(2) }), 50);
+        expect(sent).toMatchObject({ status: 200, tookMs: 9_000 + Math.min(freeAfter, 500), answer: { status: "success" } });
+        expect(asked()).toEqual([["alpha", 8_500], ["alpha", 500], ...more]);
+        expect(calls.map(({ model }) => model)).toEqual(models);
+      });
+
+      const closedForAMinute = { granted: false, reason: "rate", retryAfterMs: MINUTE } as const;
+
+      it("and the second of four models gets that half when the first is closed, which took no time", async () => {
+        await begin();
+        acquire = async (call) => {
+          if (asks.length === 1) await wait(9_000);
+          else if (call.model === "alpha") return closedForAMinute;
+          else await wait(250);
+          return world.capacity.acquireImmediate(call);
+        };
+        const sent = await finish(start({ ...MUSEUM, content: paragraphs(2), targetLocales: ["pt-PT"] }), 50);
+        expect(sent).toMatchObject({ status: 200, tookMs: 9_250, answer: { status: "success" } });
+        expect(asked()).toEqual([
+          ["alpha", 8_000],
+          ["alpha", 500],
+          ["beta", 500],
+        ]);
+      });
+
+      it("and also when that one was waited for in vain before, which the next wait has nothing to do with", async () => {
+        await begin();
+        acquire = async (call) => {
+          // Alpha keeps the first call waiting for 8 seconds, and is closed for the second. Beta gives the first slot after 9.
+          if (call.model === "alpha") return asks.length === 1 ? busyAfterWaiting(call) : closedForAMinute;
+          if (asks.length === 2) await wait(SECOND);
+          else await wait(250);
+          return world.capacity.acquireImmediate(call);
+        };
+        const sent = await finish(start({ ...MUSEUM, content: paragraphs(2), targetLocales: ["pt-PT"] }), 50);
+        expect(sent).toMatchObject({ status: 200, tookMs: 9_250, answer: { status: "success" } });
+        expect(asked()).toEqual([
+          ["alpha", 8_000],
+          ["beta", 500],
+          ["alpha", 500],
+          ["beta", 500],
+        ]);
+        expect(calls.map(({ model }) => model)).toEqual(["beta", "beta"]);
       });
     });
 
@@ -389,7 +678,8 @@ export function defineTranslateCapacityAttacks(host: TranslateCapacityHost, wher
         await providerAsksToWait("alpha", 100 * SECOND);
         await takeEverything({ model: "beta" });
         const sent = await send(GALLERY);
-        expect(sent).toMatchObject({ status: 503, retryAfter: "5", answer: { code: "CAPACITY_UNAVAILABLE" }, tookMs: ASKED });
+        // Until gamma is asked, nobody knows that it can never take the call.
+        expect(sent).toMatchObject({ status: 503, retryAfter: "5", answer: { code: "CAPACITY_UNAVAILABLE" }, tookMs: ASKED - 500 });
         expect(calls).toEqual([]);
       });
 

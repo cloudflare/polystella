@@ -86,6 +86,8 @@ const LOCALES = ["fr-FR", "pt-PT", "de-DE"];
 const FIRST_WAIT = 10 * SECOND;
 /** How long it asks for a slot: the last half second is for the answer. */
 const ASKED = 9.5 * SECOND;
+/** With a second model there is another answer to wait for, so it asks for the first one half a second less. */
+const ASKED_OF_TWO = 9 * SECOND;
 const STOP_AT = 45 * SECOND;
 const HELLO = { project: "bookshop", content: "Hello", targetLocales: ["fr-FR"] };
 /** Its chain is alpha, then beta. The bookshop has only alpha. */
@@ -529,16 +531,16 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         const sent = await finish(start({ ...WITH_FALLBACK, content: paragraphs(6), targetLocales: LOCALES }), 100);
         isTryAgain(sent);
         expect(asks.map(({ model, waitMs }) => [model, waitMs])).toEqual([
-          ["alpha", ASKED],
-          ["beta", 0],
+          ["alpha", ASKED_OF_TWO],
+          ["beta", 400],
         ]);
-        expect(sent.tookMs).toBe(ASKED + 200);
+        expect(sent.tookMs).toBe(ASKED + 100);
       });
 
       it.each([
-        [5 * SECOND, 4.5 * SECOND, ASKED],
-        [9.8 * SECOND, 0, 9.8 * SECOND],
-      ])("in the same 10 seconds when the limits take %i ms to come", async (slow, waitMs, end) => {
+        [5 * SECOND, [4 * SECOND, 500], ASKED],
+        [9.8 * SECOND, [0, 0], 9.8 * SECOND],
+      ] as const)("in the same 10 seconds when the limits take %i ms to come", async (slow, [waitMs, nextWaitMs], end) => {
         await begin();
         status = async () => {
           await wait(slow);
@@ -555,13 +557,14 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         expect(refused).toMatchObject({ tookMs: end, record: { translation: { waitedMs: end } } });
         expect(asks).toMatchObject([
           { model: "alpha", waitMs },
-          { model: "beta", waitMs: 0 },
+          { model: "beta", waitMs: nextWaitMs },
         ]);
 
         acquire = (call) => (call.model === "alpha" ? busyAfterWaiting(call) : world.capacity.acquireImmediate(call));
         const other = await finish(start(WITH_FALLBACK), 100);
-        expect(other).toMatchObject({ status: 200, tookMs: end, answer: { results: { "fr-FR": { modelsUsed: ["beta"] } } } });
-        expect(calls.map(({ at }) => at - sentAt)).toEqual([slow, slow + 2 * end]);
+        const tookMs = slow + waitMs;
+        expect(other).toMatchObject({ status: 200, tookMs, answer: { results: { "fr-FR": { modelsUsed: ["beta"] } } } });
+        expect(calls.map(({ at }) => at - sentAt)).toEqual([slow, slow + end + tookMs]);
       });
 
       it("in the same 10 seconds when every answer is slow", async () => {
@@ -623,16 +626,21 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
           return answer;
         };
         const short = await send(WITH_FALLBACK);
-        expect(short).toMatchObject({ status: 200, tookMs: ASKED + 1, answer: { results: { "fr-FR": { modelsUsed: ["beta"] } } } });
+        expect(short).toMatchObject({ status: 200, tookMs: ASKED_OF_TWO + 1, answer: { results: { "fr-FR": { modelsUsed: ["beta"] } } } });
         expect(asks.map(({ model, waitMs }) => [model, waitMs])).toEqual([
-          ["alpha", ASKED],
-          ["beta", 0],
+          ["alpha", ASKED_OF_TWO],
+          ["beta", 500],
         ]);
         acquire = (call) => world.capacity.acquireImmediate(call);
         calls = [];
+        const sentAt = Date.now();
         const long = await send({ ...WITH_FALLBACK, content: paragraphs(3), targetLocales: LOCALES });
+        // What is left of the 10 seconds is for the others to wait for alpha.
         expect(long).toMatchObject({ status: 200, tookMs: ASKED, answer: { status: "success" } });
-        expect(calls.map(({ model }) => model)).toEqual(Array(9).fill("beta"));
+        expect(calls.map(({ model, at }) => [model, at - sentAt])).toEqual([
+          ["beta", ASKED_OF_TWO],
+          ...range(8).map(() => ["beta", ASKED]),
+        ]);
       });
 
       it("of a model that a call can reach: a text gets five tries, so a sixth model gets none", async () => {
@@ -641,13 +649,23 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         await begin();
         acquire = onlyHas("epsilon");
         const fifth = await send({ ...HELLO, project: "archive" });
-        expect(fifth).toMatchObject({ status: 200, tookMs: ASKED, answer: { results: { "fr-FR": { modelsUsed: ["epsilon"] } } } });
+        expect(fifth).toMatchObject({ status: 200, tookMs: 9 * SECOND, answer: { results: { "fr-FR": { modelsUsed: ["epsilon"] } } } });
         asks = [];
         acquire = onlyHas("zeta");
         const sixth = await send({ ...HELLO, project: "archive" });
         isTryAgain(sixth);
         expect([sixth.tookMs, sixth.answer.results]).toEqual([ASKED, undefined]);
         expect(asks.map(({ model }) => model)).toEqual(SIX_MODELS.slice(0, 5));
+      });
+
+      it("and keep time for five answers at most, however many models their locales have", async () => {
+        await begin();
+        acquire = busyAfterWaiting;
+        const sent = await send({ ...HELLO, project: "archive", targetLocales: ["fr-FR", "pt-PT"] });
+        isTryAgain(sent);
+        expect(asks.map(({ model, waitMs }) => [model, waitMs])).toEqual(
+          [7_500, 0, 500, 500, 500, 500].map((waitMs, index) => [SIX_MODELS[index], waitMs]),
+        );
       });
 
       it("and no longer when the database is slow to give back their key", async () => {
@@ -762,9 +780,17 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
           return world.capacity.acquireImmediate({ ...call, waitMs: 0 });
         };
 
+      /** From then on, they get a slot of the first model right then or none. */
+      const busyUntilHalfASecondIsLeft = async (call: ImmediateCall): Promise<CapacityAnswer> => {
+        const answer = await busyAfterWaiting(call);
+        await wait(ASKED - call.waitMs);
+        return answer;
+      };
+
       it.each<[when: string, before: () => typeof acquire, firstAt: number]>([
         ["when the coordinator goes silent after the first call", () => (call) => world.capacity.acquireImmediate(call), 0],
-        ["when it goes silent after the whole wait was used up", () => busyAfterWaiting, ASKED],
+        ["when it goes silent after a first wait in vain", () => busyAfterWaiting, ASKED_OF_TWO],
+        ["when it goes silent after the whole wait was used up", () => busyUntilHalfASecondIsLeft, ASKED],
       ])("%s", async (_, before, firstAt) => {
         await begin({ slots: 100 });
         acquire = silentAboutAlpha(2, before());
@@ -785,7 +811,7 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         await begin({ slots: 100 });
         acquire = async (call) => {
           if (call.model !== "alpha") return world.capacity.acquireImmediate(call);
-          if (asks.length === 1) return busyAfterWaiting(call);
+          if (asks.length === 1) return busyUntilHalfASecondIsLeft(call);
           // Each answer takes a moment, in all more than the half second that is left.
           await wait(200);
           return asks.length < 12 ? { granted: false, reason: "busy" } : world.capacity.acquireImmediate(call);

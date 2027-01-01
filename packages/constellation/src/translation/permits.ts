@@ -19,6 +19,8 @@ import { TranslationRequestError } from "./request.js";
 const WAIT_SHARE = 0.2;
 /** The end of every wait is for the answer: nobody asks for a slot that comes later. Without an answer the coordinator can't be reached. */
 const ANSWER_MS = 500;
+/** For how many answers a wait keeps that time at most, when other models can still be asked in it. */
+const MOST_ANSWERS = 5;
 /**
  * The longest wait to ask for at once. Nothing takes an ask back, and a Worker is stopped 30 s after its caller left: a slot that
  * came later could never be given back.
@@ -128,8 +130,13 @@ export function createPermits(
     return Math.min(now + Math.max(0, budgetMs), lastCallAt);
   }
 
-  /** Until when to ask in a wait that is over at `end`. From then on, one more ask gets a slot right then or none. */
-  const lastAskAt = (end: number): number => end - ANSWER_MS;
+  /**
+   * Until when to ask in a wait that is over at `end` and may need `answers`, this one included. From then on, one more ask gets a slot
+   * right then or none. Beyond the first answer, it keeps at most half of `waitMs`, the wait that they share.
+   */
+  function lastAskAt(end: number, answers = 1, waitMs = Infinity): number {
+    return end - Math.max(ANSWER_MS, Math.min(Math.min(answers, MOST_ANSWERS) * ANSWER_MS, waitMs / 2));
+  }
 
   async function onBudget<T>(wait: () => Promise<T>): Promise<T> {
     budgetEndsAt();
@@ -155,17 +162,15 @@ export function createPermits(
 
   const refusalsOf = (modelId: string, tokens: number) => refusals.filter((no) => no.modelId === modelId && no.tokens <= tokens);
 
-  /**
-   * For a wait that is over at `end`. `allEnd` is when all waits are: a no from the half second before counts for each of them, or
-   * every batch that is left would ask once more.
-   */
-  function throwIfClosed(modelId: string, tokens: number, end: number, allEnd = lastCallAt): void {
-    const error = tooLargeFor(modelId, tokens);
-    if (error) throw error;
+  /** The no that is certain for a call that asks until `until`. */
+  function certainNo(modelId: string, tokens: number, until: number): NoSlotError | undefined {
     // Without an answer it isn't about the model, so then no other one is asked either.
     const unanswered = refusals.filter((no) => no.error.reason === "unreachable" && no.modelId !== modelId);
-    for (const { saidAt, opensAt, error } of [...refusalsOf(modelId, tokens), ...unanswered])
-      if (opensAt === undefined ? saidAt >= lastAskAt(allEnd) : opensAt > Math.max(Date.now(), lastAskAt(end))) throw error;
+    // A no from the last half second of the request counts for all that wait, or every batch that is left would ask once more.
+    const no = [...refusalsOf(modelId, tokens), ...unanswered].find(({ saidAt, opensAt }) =>
+      opensAt === undefined ? saidAt >= lastAskAt(lastCallAt) : opensAt > Math.max(Date.now(), until),
+    );
+    return tooLargeFor(modelId, tokens) ?? no?.error;
   }
 
   /** How long until the model may take the call, as far as anybody said. */
@@ -230,12 +235,17 @@ export function createPermits(
     return { waiting: AbortSignal.any(signal ? [signal, silent.signal] : [silent.signal]), stop: () => clearTimeout(timer) };
   }
 
-  async function acquire(modelId: string, tokens: number, end: number, signal: AbortSignal | undefined): Promise<HeldPermit> {
+  /** Asks until `until`, and waits for the answer until `end`. */
+  async function acquire(
+    modelId: string,
+    tokens: number,
+    { until, end }: { until: number; end: number },
+    signal: AbortSignal | undefined,
+  ): Promise<HeldPermit> {
     const { promise: isOver, resolve: over } = Promise.withResolvers<void>();
     // From here on, because a Worker whose caller left is stopped as soon as nothing is kept running.
     keepRunning(isOver);
     const { waiting, stop } = silentUntil(end, signal);
-    const until = lastAskAt(end);
     const asked = askTwice(() => askUntil(until, { model: modelId, project, tokens }, waiting), waiting);
     let answer: CapacityAnswer;
     try {
@@ -321,6 +331,11 @@ export function createPermits(
     if (calls.length === 0 || Date.now() >= lastCallAt) return undefined;
     // One end for the limits and the permit, however slowly the coordinator answers.
     const end = budgetEndsAt();
+    // In this wait a model's no is its last word for calls of that size: it has had all the time that it gets.
+    const noFrom = (modelId: string, tokens: number): NoSlotError | undefined =>
+      tooLargeFor(modelId, tokens) ?? refusalsOf(modelId, tokens)[0]?.error;
+    const modelsToAsk = (): Set<string> =>
+      new Set(calls.flatMap(({ models, tokens }) => modelsFor(models, tokens).filter((modelId) => !noFrom(modelId, tokens))));
     let failure: unknown;
     const isReachable = await refuseWrongLimits(planned, end, signal).then(
       () => true,
@@ -331,11 +346,13 @@ export function createPermits(
         return false;
       },
     );
+    const waitMs = end - Date.now();
     search: for (const { locale, models, tokens } of isReachable ? calls : [])
       for (const modelId of models) {
         try {
-          throwIfClosed(modelId, tokens, end, end);
-          const permit = await acquire(modelId, tokens, end, signal);
+          const no = noFrom(modelId, tokens);
+          if (no) throw no;
+          const permit = await acquire(modelId, tokens, { until: lastAskAt(end, modelsToAsk().size, waitMs), end }, signal);
           first = { locale, modelId, tokens, permit, leave: await enter(), passed: 0 };
           return undefined;
         } catch (error) {
@@ -362,14 +379,25 @@ export function createPermits(
   function forModel(locale: string, models: string[], index: number): ModelPermits {
     const modelId = models[index] as string;
     const hasFallback = (tokens: number): boolean => index < modelsFor(models, tokens).length - 1;
-    const waitEndsAt = (tokens: number): number => (hasFallback(tokens) ? budgetEndsAt() : lastCallAt);
+    const waitFor = (tokens: number): { until: number; end: number } => {
+      if (!hasFallback(tokens)) return { until: lastAskAt(lastCallAt), end: lastCallAt };
+      const end = budgetEndsAt();
+      // The last model isn't on the budget.
+      const next = modelsFor(models, tokens).slice(index + 1, -1);
+      const answers = 1 + next.filter((id) => !certainNo(id, tokens, lastAskAt(end))).length;
+      // What an earlier model left when it waited in vain is what it kept for these.
+      const lastNos = models.slice(0, index).flatMap((id) => refusalsOf(id, tokens).slice(-1));
+      const isKept = lastNos.some(({ opensAt }) => opensAt === undefined);
+      return { until: lastAskAt(end, answers, isKept ? Infinity : end - Date.now()), end };
+    };
     const check = (prompt: Prompt): void => {
       const tokens = callTokensOf(prompt);
       const tooLarge = models.slice(0, index + 1).flatMap((id) => tooLargeFor(id, tokens) ?? []);
       if (tooLarge[0]) throw tooLarge[0];
-      const end = waitEndsAt(tokens);
+      const { until } = waitFor(tokens);
       if (isTurnedAway || (hasFallback(tokens) && budgetMs <= 0)) throw new NoSlotError(modelId, "busy");
-      throwIfClosed(modelId, tokens, end);
+      const no = certainNo(modelId, tokens, until);
+      if (no) throw no;
     };
     return {
       check,
@@ -389,10 +417,10 @@ export function createPermits(
       },
       async ask(prompt, signal) {
         const tokens = callTokensOf(prompt);
-        const end = waitEndsAt(tokens);
-        const take = (): Promise<HeldPermit> => acquire(modelId, tokens, end, signal);
+        const wait = waitFor(tokens);
+        const take = (): Promise<HeldPermit> => acquire(modelId, tokens, wait, signal);
         if (!hasFallback(tokens)) return take();
-        if (lastAskAt(end) > Date.now()) return onBudget(take);
+        if (wait.until > Date.now()) return onBudget(take);
         try {
           return await take();
         } catch (error) {
