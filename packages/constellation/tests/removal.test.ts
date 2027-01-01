@@ -400,7 +400,10 @@ describe("a removal that changes under its preview", () => {
     const stale = await publish(["project:shop"], fingerprint);
     expect(stale).toEqual({
       status: 409,
-      body: { error: "What this removes changed since it was reviewed. Review the new preview and confirm again." },
+      body: {
+        error: "What this removes changed since it was reviewed. Review the new preview and confirm again.",
+        code: "PREVIEW_OUTDATED",
+      },
     });
     expect(ids(await stateOf())).toContain("mobile-de");
     expect((await publish(["project:shop"])).status).toBe(200);

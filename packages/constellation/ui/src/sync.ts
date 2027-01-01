@@ -361,7 +361,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
     onTheirWay.push(batch);
     try {
       return await inLine(async () => {
-        const answer = await call<T>(`${path}?answer=overview`, body);
+        const answer = await call<T>(path, body);
         // It went through, so its caller goes on, but a server older than this page can't say what to load.
         if (!answer.layers) fail(NEWER_PAGE);
         else kept = await fill(withOverview(kept, answer), wanted[0] ?? []);

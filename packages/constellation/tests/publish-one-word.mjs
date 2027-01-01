@@ -22,4 +22,4 @@ async function post(path, body) {
 }
 
 const { publish } = await post("/api/preview", { drafts: await db.all("SELECT ref, version FROM drafts") });
-await post("/api/publish?answer=overview", publish);
+await post("/api/publish", publish);

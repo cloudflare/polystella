@@ -19,6 +19,7 @@ import {
   marker,
   previewing,
   everything,
+  fingerprintOf,
   project,
   randomFrom,
   rule,
@@ -40,8 +41,15 @@ async function office() {
   let email = INGER;
   /** Runs before the read of the database with this number, during a request from the page. */
   let meanwhile: { before: number; run: () => Promise<unknown> } | null = null;
+  /** Fails the first read after the next write, so that what was written can't be read for its answer. */
+  let unread: { why: string; written: boolean } | null = null;
   const db: SqlDatabase = {
     async all(sql, params) {
+      if (unread?.written) {
+        const { why } = unread;
+        unread = null;
+        throw new Error(why);
+      }
       if (meanwhile && meanwhile.before-- === 0) {
         const { run } = meanwhile;
         meanwhile = null;
@@ -49,7 +57,11 @@ async function office() {
       }
       return real.all(sql, params);
     },
-    batch: (statements) => real.batch(statements),
+    async batch(statements) {
+      const rows = await real.batch(statements);
+      if (unread) unread.written = true;
+      return rows;
+    },
   };
   const server = previewing(createConstellation)({
     db,
@@ -75,12 +87,13 @@ async function office() {
   });
   const roberta = async (path: string, body: unknown) => {
     const text = JSON.stringify(path === "/api/drafts" ? await asSeenNow(body, state) : body);
-    return send(ROBERTA, `${path}?answer=overview`, { method: "POST", headers: { "content-type": "application/json" }, body: text });
+    return send(ROBERTA, path, { method: "POST", headers: { "content-type": "application/json" }, body: text });
   };
 
   const errors: string[] = [];
   const conflicts: Entity[] = [];
   const requests: string[] = [];
+  const posts: string[] = [];
   let unanswered = 0;
   /** Answers instead of the server, when it says so. */
   let broken: ((path: string) => boolean) | null = null;
@@ -94,6 +107,7 @@ async function office() {
   const sync = createSync({
     async fetch(path, init) {
       requests.push(path);
+      if (init?.method === "POST") posts.push(path);
       const wait = holds(path);
       if (wait) await wait;
       if (broken?.(path)) {
@@ -119,17 +133,20 @@ async function office() {
   };
   return {
     db: real,
+    server,
     sync,
     state,
     roberta,
     errors,
     conflicts,
     requests,
+    posts,
     unanswered: () => unanswered,
     quiet,
     screen: () => screen,
     during: (before: number, run: () => Promise<unknown>) => (meanwhile = { before, run }),
     nothingDuring: () => (meanwhile = null),
+    failsAfterWriting: (why: string) => (unread = { why, written: false }),
     breaks: (when: ((path: string) => boolean) | null) => (broken = when),
     choosesTheirs: (when: () => boolean) => (keepsTheirs = when),
     watch: (render: (screen: Screen) => void) => (drawn = render),
@@ -420,6 +437,51 @@ function previewWindow(page: Office, mode: "list" | "overview", bodyOf: (list: D
   };
 }
 
+describe("a save that went through before its answer failed", () => {
+  const word = (): Entity => ({ kind: "rule", value: rule("a", "a", at("shared", "global"), "Be warm.") });
+
+  it.each(["D1_ERROR: database or disk is full: SQLITE_FULL", "D1_ERROR: Network connection lost."])(
+    "is sent once, and then shown as saved, without a word that it's lost: %s",
+    async (why) => {
+      const page = await office();
+      // So that Roberta's first visit doesn't count as a change later.
+      await page.state();
+      await page.sync.load();
+      page.sync.open([partOf(at("shared", "global"))]);
+      await page.quiet();
+      const saves: [path: string, save: () => Promise<unknown>, stored: () => Promise<unknown>][] = [
+        ["/api/drafts", () => page.sync.save([{ after: word() }]), async () => (await page.state()).drafts.map((d) => d.ref)],
+        [
+          "/api/publish",
+          async () => {
+            const drafts = (await page.state()).drafts.map(({ ref, version }) => ({ ref, version }));
+            const body = { drafts, fingerprint: await fingerprintOf(page.server, drafts), note: "" };
+            page.failsAfterWriting(why);
+            return page.sync.write("/api/publish", body);
+          },
+          async () => (await page.state()).workspace.rules.map((r) => r.id),
+        ],
+        [
+          "/api/people",
+          () => page.sync.write("/api/people", { email: "new@example.com", name: "New", grants: [] }),
+          async () => (await page.state()).people.filter((p) => p.name === "New").map((p) => p.name),
+        ],
+      ];
+      for (const [path, save, stored] of saves) {
+        page.posts.length = 0;
+        if (path !== "/api/publish") page.failsAfterWriting(why);
+        expect(await save(), path).toBeFalsy();
+        await page.quiet();
+        expect(page.posts, path).toEqual([path]);
+        expect(page.requests.at(-1), path).toMatch(/^\/api\/(overview|glossary)/);
+        expect(page.errors.splice(0), path).toEqual(["Something went wrong"]);
+        expect(await stored(), path).toHaveLength(1);
+        await expectCurrent(page, [partOf(at("shared", "global"))], path);
+      }
+    },
+  );
+});
+
 describe("the publish window's preview after a 409", LONG, () => {
   const versionsIn = (list: DraftList | null) => ({
     drafts: (list?.layers ?? []).flatMap((l) => l.drafts).map(([ref, version]) => ({ ref, version })),
@@ -494,7 +556,7 @@ describe("the publish window's preview after a 409", LONG, () => {
     const window = previewWindow(page, mode, (list) => (list ? stale : null));
     await page.quiet();
     await page.roberta("/api/drafts", { items: [{ after: aRule("a", "y") }] });
-    page.breaks((asked) => asked.startsWith(path) && !asked.includes("answer="));
+    page.breaks((asked) => asked.startsWith(path));
     window.retry();
     await page.quiet();
     page.breaks(null);

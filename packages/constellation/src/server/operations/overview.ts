@@ -4,7 +4,7 @@ import { MODEL_LIMIT_KEYS } from "../../models.js";
 import { openCodes } from "../../translation/codes.js";
 import type { ConstellationOverview } from "../handler.js";
 import { EXAMPLES } from "./examples.js";
-import { defineOperation, errorAnswer, refusals } from "./operation.js";
+import { type Answer, defineOperation, errorAnswer, refusals } from "./operation.js";
 import {
   describes,
   dnt,
@@ -136,7 +136,7 @@ const modelSettings = z
   })
   .meta({ id: "ModelSettings" });
 
-const overview = describes<ConstellationOverview>()(
+export const overview = describes<ConstellationOverview>()(
   z
     .object({
       ...marks,
@@ -181,6 +181,15 @@ const overview = describes<ConstellationOverview>()(
     })
     .meta({ id: "Overview" }),
 );
+
+export const ANSWERS_OVERVIEW = "For now the answer is what GET /api/overview answers the same person, which can change with any release.";
+
+/** What most saves answer. */
+export const SAVED: Answer = {
+  description: `It was saved. ${ANSWERS_OVERVIEW}`,
+  schema: overview,
+  example: EXAMPLES.overview,
+};
 
 export const overviewOperations = [
   defineOperation({

@@ -48,7 +48,7 @@ export function defineIdentityEmailScenario(host: IdentityEmailHost, where: stri
       return { status: response.status, error: answer.error, me: answer.me, people: answer.people };
     };
     const read = () => answerOf("/api/overview");
-    const write = () => answerOf("/api/people?answer=overview", { email: "new@example.com", name: "New", grants: [] });
+    const write = () => answerOf("/api/people", { email: "new@example.com", name: "New", grants: [] });
     const readAndWrite = async () => {
       const answers = [await read(), await write()];
       return answers.map(({ status, error }) => ({ status, error }));

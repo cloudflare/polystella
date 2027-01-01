@@ -16,8 +16,8 @@ import {
   JSON_HEADERS,
   NOBODY,
   NOT_FOUND,
+  NO_DRAFTS,
   NO_KEY,
-  OLD_PAGE,
   ORIGIN,
   type RouteHost,
   SIGN_IN,
@@ -56,14 +56,15 @@ const DOWNLOAD =
   '200 (file) <cache-control: no-store; content-disposition: attachment; filename="bookshop-pt-PT.yaml"; content-type: application/yaml; charset=utf-8; x-content-type-options: nosniff>';
 const DRAFT_GONE = fail(404, "This draft is no longer there.", "DRAFT_NOT_FOUND");
 const NO_REQUEST = fail(404, "No such request", "REQUEST_NOT_FOUND");
-const NO_ACCOUNT = fail(404, "No such service account");
-const ADMINS_ONLY = fail(403, "Only admins can manage service accounts");
-const NO_PRICES = fail(403, "You can't change model prices: that needs publish rights on Shared · all locales");
-const NO_ITEMS = fail(400, "Send between 1 and 5000 items");
+const invalid = (error: string): Cell => fail(400, error, "INVALID_REQUEST");
+const NO_ACCOUNT = fail(404, "No such service account", "SERVICE_ACCOUNT_NOT_FOUND");
+const ADMINS_ONLY = fail(403, "Only admins can manage service accounts", "ADMINS_ONLY");
+const NO_PRICES = fail(403, "You can't change model prices: that needs publish rights on Shared · all locales", "PUBLISH_NOT_ALLOWED");
+const NO_ITEMS = invalid("Send between 1 and 5000 items");
 const CREDENTIAL_ROUTE = "/api/service-accounts/{id}/credentials/{credential}/revoke";
 const GLOSSARY = "/api/v1/glossaries/{project}/{source}";
 const RELEASE = `${GLOSSARY}/releases/{release}`;
-const NO_PIN_SOURCE = fail(400, "source must be a string of at most 100 characters");
+const NO_PIN_SOURCE = invalid("source must be a string of at most 100 characters");
 const HEALTHY = ok("status");
 export const NOT_READY: Cell = { ...fail(503, "Not ready"), log: "error" };
 const FOUND = ok("locales,project,release,source");
@@ -85,30 +86,34 @@ const SIGNED_IN: Row[] = [
   { path: "/api/glossary/same?entry=dnt:d1&project=shared&locale=global", GET: ok("drafts,entries,publish") },
   { path: "/api/rules/tone/overrides", route: "/api/rules/{rule}/overrides", GET: ok("layers") },
   { path: "/api/export?format=polystella-yaml&project=bookshop&locale=pt-PT", GET: { says: DOWNLOAD } },
-  { path: "/api/import", POST: fail(400, "No format undefined that can import") },
+  { path: "/api/import", POST: invalid("No format undefined that can import") },
   { path: "/api/drafts", GET: ok("layers"), POST: NO_ITEMS },
   // No draft can have these two names.
-  { path: "/api/drafts/discard", POST: OLD_PAGE },
-  { path: "/api/drafts/headlines", POST: fail(400, "Send between 1 and 100 refs") },
+  { path: "/api/drafts/discard", POST: NO_DRAFTS },
+  { path: "/api/drafts/headlines", POST: invalid("Send between 1 and 100 refs") },
   { path: "/api/drafts/dnt:d2", route: "/api/drafts/{ref}", GET: ok("draft,overrides") },
-  { path: "/api/preview", POST: fail(400, "Send one of drafts, request and project") },
-  { path: "/api/publish", POST: OLD_PAGE },
-  { path: "/api/requests", POST: OLD_PAGE },
+  { path: "/api/preview", POST: invalid("Send one of drafts, request and project") },
+  { path: "/api/publish", POST: invalid("fingerprint must be the one of a preview of these drafts") },
+  { path: "/api/requests", POST: NO_DRAFTS },
   { path: "/api/requests/abc", route: "/api/requests/{id}", GET: NO_REQUEST },
   { path: "/api/requests/abc/approve", route: "/api/requests/{id}/approve", POST: NO_REQUEST },
   { path: "/api/requests/abc/return", route: "/api/requests/{id}/return", POST: NO_REQUEST },
   { path: "/api/requests/abc/withdraw", route: "/api/requests/{id}/withdraw", POST: NO_REQUEST },
   { path: "/api/projects/bookshop/pin", route: "/api/projects/{project}/pin", POST: NO_PIN_SOURCE },
-  { path: "/api/people", POST: fail(400, "grants must be a list"), noGrants: { POST: fail(403, "Only admins can manage people") } },
-  { path: "/api/reviews/keep", POST: fail(400, "Send between 1 and 5000 flags") },
-  { path: "/api/model-settings", POST: fail(400, "scope must be an object") },
-  { path: "/api/model-prices", POST: fail(400, "model must be a string of at most 200 characters"), noGrants: { POST: NO_PRICES } },
+  {
+    path: "/api/people",
+    POST: invalid("grants must be a list"),
+    noGrants: { POST: fail(403, "Only admins can manage people", "ADMINS_ONLY") },
+  },
+  { path: "/api/reviews/keep", POST: invalid("Send between 1 and 5000 flags") },
+  { path: "/api/model-settings", POST: invalid("scope must be an object") },
+  { path: "/api/model-prices", POST: invalid("model must be a string of at most 200 characters"), noGrants: { POST: NO_PRICES } },
   {
     path: "/api/model-prices/refresh",
     POST: { ...ok("failed"), writes: ["+events", "+model_price_refreshes", "+model_prices", "~model_price_refreshes"] },
     noGrants: { POST: NO_PRICES },
   },
-  { path: "/api/service-accounts", POST: fail(400, "grants must be a list"), noGrants: { POST: ADMINS_ONLY } },
+  { path: "/api/service-accounts", POST: invalid("grants must be a list"), noGrants: { POST: ADMINS_ONLY } },
   { path: "/api/service-accounts/abc", route: "/api/service-accounts/{id}", POST: NO_ACCOUNT, noGrants: { POST: ADMINS_ONLY } },
   { path: "/api/service-accounts/abc/keys", route: "/api/service-accounts/{id}/keys", POST: NO_ACCOUNT, noGrants: { POST: ADMINS_ONLY } },
   {
@@ -128,7 +133,7 @@ const MACHINE: Row[] = [
   {
     path: "/api/v1/requests/abc/withdraw",
     route: "/api/v1/requests/{id}/withdraw",
-    POST: fail(404, "This service account has no such request"),
+    POST: fail(404, "This service account has no such request", "REQUEST_NOT_FOUND"),
   },
   {
     path: "/api/v1/translate",
@@ -151,7 +156,6 @@ const ANYONE: Row[] = [
   { path: "/api/", route: "other" },
   { path: "/api/nope", route: "other" },
   { path: "/api/v1/nope", route: "other" },
-  // Pages from before an update may still ask for it.
   { path: "/api/state", route: "other" },
   { path: "/glossaries/bookshop/default.json", route: "other" },
   // Without passkeys there are no sign-in routes.
@@ -168,7 +172,7 @@ const PASSKEY: Row[] = [
   { path: "/api/auth/sign-in/verify", POST: fail(400, "credential must be an object") },
   { path: "/api/auth/nope", route: "other" },
 ];
-const EMAIL_NEEDED = fail(400, "email must be a string of at most 320 characters");
+const EMAIL_NEEDED = invalid("email must be a string of at most 320 characters");
 const signedOutCookie: Cell = {
   says: "200 {ok} <cache-control: no-store; content-type: application/json; charset=utf-8; set-cookie: __Host-constellation-session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure>",
 };
@@ -223,11 +227,10 @@ function answerTo(block: Block, row: Row, method: Method, actor: Actor): string 
   return line(cell, route);
 }
 
-/** A request with a small JSON body wherever one can be sent. A POST asks for the overview, as the web app does. */
+/** A request with a small JSON body wherever one can be sent. */
 function requestFor(method: Method, path: string, headers: Record<string, string>): Sent {
   if (method === "GET" || method === "HEAD") return { method, path, headers };
-  const asked = method === "POST" ? `${path}${path.includes("?") ? "&" : "?"}answer=overview` : path;
-  return { method, path: asked, headers: { "content-type": "application/json", ...headers }, body: "{}" };
+  return { method, path, headers: { "content-type": "application/json", ...headers }, body: "{}" };
 }
 
 const MODELS = { available: [{ id: "alpha" }] };
@@ -436,7 +439,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         expect((await h.ask(app, { path: "/api/overview", headers: named })).line).toBe(line(SIGN_IN, "/api/overview"));
         // An admin however their email is written.
         const shouted = { "content-type": "application/json", "x-test-person": ADMIN.toUpperCase() };
-        const people = await h.ask(app, { method: "POST", path: "/api/people?answer=overview", headers: shouted, body: "{}" });
+        const people = await h.ask(app, { method: "POST", path: "/api/people", headers: shouted, body: "{}" });
         expect(people.body.error).toBe("grants must be a list");
       });
     });
@@ -621,9 +624,11 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
     describe("bodies", () => {
       const json = { "content-type": "application/json" };
       const bytes = (text: string) => new TextEncoder().encode(text);
-      const NOT_JSON = fail(400, "The body is not valid JSON");
-      const SEND_JSON = fail(415, "Send JSON");
-      const NOT_AN_OBJECT = fail(400, "body must be an object");
+      const NOT_JSON = invalid("The body is not valid JSON");
+      const SEND_JSON = fail(415, "Send JSON", "UNSUPPORTED_MEDIA_TYPE");
+      // Where nobody has to sign in, and for a translation.
+      const SEND_JSON_UNCODED = fail(415, "Send JSON");
+      const NOT_AN_OBJECT = invalid("body must be an object");
       const BAD: [name: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer>, cell: Cell][] = [
         ["broken JSON", json, "{", NOT_JSON],
         ["an empty body", json, "", NOT_JSON],
@@ -644,17 +649,9 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         const actor = block === "machine" ? "account" : "admin";
         const got: string[] = [];
         const want: string[] = [];
-        const asked = requestFor("POST", path, {}).path;
-        const send = async (
-          name: string,
-          contentType: Record<string, string>,
-          body: Sent["body"],
-          who: Actor,
-          expected: string,
-          to = asked,
-        ) => {
+        const send = async (name: string, contentType: Record<string, string>, body: Sent["body"], who: Actor, expected: string) => {
           await h.forget();
-          const sent = { method: "POST", path: to, headers: { ...headers[who], ...contentType }, body };
+          const sent = { method: "POST", path, headers: { ...headers[who], ...contentType }, body };
           got.push(`${name} ${who}: ${(await h.ask(app, sent)).line}`);
           want.push(`${name} ${who}: ${expected}`);
         };
@@ -662,9 +659,6 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
           await send(name, contentType, body, actor, answerTo(block, { ...row, POST: cell }, "POST", actor));
           await send(name, contentType, body, "signedOut", answerTo(block, row, "POST", "signedOut"));
         }
-        // The body is refused before a page from before an update is told to reload.
-        const broken = answerTo(block, { ...row, POST: NOT_JSON }, "POST", actor);
-        await send("broken JSON, without ?answer", json, "{", actor, broken, path);
         for (const contentType of GOOD) {
           await send(contentType, { "content-type": contentType }, "{}", actor, answerTo(block, row, "POST", actor));
         }
@@ -672,7 +666,6 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
       });
 
       it("POST /api/v1/translate refuses a bad body with a translation code, except for the content type", async () => {
-        const coded = (cell: Cell, code: string): Cell => ({ says: `${cell.says} [${code}]`, log: `translation=${code}` });
         const row = MACHINE[2] as Row;
         const got: string[] = [];
         const want: string[] = [];
@@ -680,7 +673,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
           await h.forget();
           const sent = { method: "POST", path: row.path, headers: { ...headers.account, ...contentType }, body };
           got.push(`${name}: ${(await h.ask(app, sent)).line}`);
-          const refused = cell === SEND_JSON ? cell : coded(cell, "INVALID_REQUEST");
+          const refused = cell === SEND_JSON ? SEND_JSON_UNCODED : { ...cell, log: "translation=INVALID_REQUEST" };
           want.push(`${name}: ${answerTo("machine", { ...row, POST: refused }, "POST", "account")}`);
         }
         expect(got).toEqual(want);
@@ -705,7 +698,8 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         });
         return { body, read };
       }
-      const TOO_LARGE = fail(413, `The request has more than ${MAX_BODY_BYTES} bytes. Send less at a time`);
+      const largeBody = `The request has more than ${MAX_BODY_BYTES} bytes. Send less at a time`;
+      const TOO_LARGE = fail(413, largeBody, "REQUEST_TOO_LARGE");
       const passkeyRow: Row = { path: "/api/auth/sign-in/options" };
       const OVERSIZED: [path: string, block: Block, row: Row, actor: Actor, passkey: boolean][] = [
         ["/api/drafts", "signedIn", { path: "/api/drafts" }, "admin", false],
@@ -717,7 +711,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         const { body, read } = endless();
         const sent = { method: "POST", path, headers: { ...headers[actor], ...json }, body };
         const answer = await h.ask(passkey ? passkeyApp : app, sent);
-        expect(answer.line).toBe(answerTo(block, { ...row, POST: TOO_LARGE }, "POST", actor));
+        expect(answer.line).toBe(answerTo(block, { ...row, POST: passkey ? fail(413, largeBody) : TOO_LARGE }, "POST", actor));
         expect(read.megabytes).toBeLessThan(20);
       });
 
@@ -776,8 +770,9 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
           await signIn();
           const path = `/api/auth/${name}`;
           const sent = { method: "POST", path, headers: { ...cookies.admin, "content-type": "text/plain" }, body: "{}" };
-          const writes = name === "links" || name === "revoke" ? ["+people"] : [];
-          expect((await h.ask(passkeyApp, sent)).line).toBe(line(SEND_JSON, path, { writes }));
+          const signedIn = name === "links" || name === "revoke";
+          const expected = signedIn ? line(SEND_JSON, path, { writes: ["+people"] }) : line(SEND_JSON_UNCODED, path);
+          expect((await h.ask(passkeyApp, sent)).line).toBe(expected);
         },
       );
     });
@@ -898,7 +893,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
 
       it.each([
         ["/api/auth/links", EMAIL_NEEDED],
-        ["/api/auth/revoke", fail(403, "Only admins can remove access")],
+        ["/api/auth/revoke", fail(403, "Only admins can remove access", "ADMINS_ONLY")],
       ])("%s", async (path, refused) => {
         const row: Row = { path, POST: EMAIL_NEEDED, noGrants: { POST: refused } };
         await check(row, (method, actor) => answerTo("signedIn", row, method, actor));

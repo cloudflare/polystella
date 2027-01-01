@@ -502,7 +502,10 @@ export async function lastPublish(db: SqlDatabase): Promise<number> {
 
 export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
 
-/** Fails the write, on `publishes` UNIQUE, when a publish landed after `number` was read, so checks made against what was published still hold. */
+/** Whether a write lost to another publish, which took the same publish or release number. */
+export const lostToPublish = (error: string): boolean => /UNIQUE constraint failed: (publishes|releases)\./.test(error);
+
+/** Fails the write, as `lostToPublish` tells, when a publish landed after `number` was read, so checks made against what was published still hold. */
 export const noPublishSince = (number: number): SqlStatement => ({
   sql: "INSERT INTO publishes (number) SELECT MAX(number) FROM publishes HAVING MAX(number) > ?",
   params: [number],

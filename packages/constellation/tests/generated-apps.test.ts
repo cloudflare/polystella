@@ -87,7 +87,7 @@ async function seed(send: (path: string, init: RequestInit) => Promise<Response>
   ];
   const { drafts } = (await post("/api/drafts", { items: entities.map((after) => ({ after, base: null })) })) as { drafts: unknown[] };
   const preview = (await post("/api/preview", { drafts })) as { publish: object };
-  await post("/api/publish?answer=overview", { ...preview.publish, note: "" });
+  await post("/api/publish", { ...preview.publish, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const account = (await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
   return account.key.secret;

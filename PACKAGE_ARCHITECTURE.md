@@ -239,7 +239,8 @@ all share (database, sign-in, body).
 [`server/routing.ts`](./packages/constellation/src/server/routing.ts) sends each
 request to its route with Hono.
 [`server/refusals.ts`](./packages/constellation/src/server/refusals.ts) has the
-codes the web app's reads refuse with, each with its status and meaning.
+codes the web app's requests refuse with, each with its status, meaning and what
+helps.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document from the operations whose `audience` is `public`, and a second,
 internal one from those for the web app (`workspace`). A test keeps them equal to

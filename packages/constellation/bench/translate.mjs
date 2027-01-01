@@ -97,7 +97,7 @@ async function run({ locales, ...content }, model) {
     ].map((after) => ({ after, base: null })),
   });
   const preview = await post("/api/preview", { drafts });
-  await post("/api/publish?answer=overview", preview.publish);
+  await post("/api/publish", preview.publish);
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
   const { key } = await post("/api/service-accounts", { name: "Bench", grants, key: { name: "Bench" } });
 

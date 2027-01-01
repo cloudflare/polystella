@@ -219,29 +219,12 @@ describe("passkey sign-in", () => {
     expect(expired.status).toBe(400);
   });
 
-  it("keeps sign-in, links and sign-out working without asking for the overview, and refuses a removal that doesn't", async () => {
-    const admin = await setUp();
-    // Plain app: the one the other tests use adds the overview to every write.
-    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
-    const roberta = await invite(admin.cookie, "roberta@example.com", "Roberta");
-    expect((await signIn(roberta.key)).status).toBe(200);
-
-    const refused = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
-    expect([refused.status, refused.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
-    expect((await signIn(roberta.key)).status).toBe(200);
-    expect((await call("POST", "/api/auth/revoke?answer=overview", { email: "roberta@example.com" }, admin.cookie)).status).toBe(200);
-    expect((await signIn(roberta.key)).status).toBe(401);
-    expect((await call("POST", "/api/auth/sign-out", {}, admin.cookie)).setCookie).toContain("Max-Age=0");
-  });
-
   it("removes access and signs out", async () => {
     const admin = await setUp();
     const roberta = await invite(admin.cookie, "roberta@example.com", "Roberta");
     expect((await call("POST", "/api/auth/revoke", { email: ADMIN }, roberta.cookie)).status).toBe(403);
     expect((await call("POST", "/api/auth/revoke", { email: ADMIN }, admin.cookie)).status).toBe(400);
 
-    const stale = await call("POST", "/api/auth/revoke?answer=state", { email: "roberta@example.com" }, admin.cookie);
-    expect([stale.status, stale.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
     expect((await call("GET", "/api/everything", undefined, roberta.cookie)).status).toBe(200);
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
     expect(revoked.status).toBe(200);

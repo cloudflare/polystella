@@ -263,7 +263,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       for (const who of [ADMIN, EDITOR]) {
         email = who;
         const answer = await call(app, "/api/drafts", { items: [ruleItem("shared")] });
-        expect(answer).toEqual({ status: 507, body: { error: NO_ROOM, requestId: expect.any(String) as string } });
+        expect(answer).toEqual({ status: 507, body: { error: NO_ROOM, code: "STORAGE_FULL", requestId: expect.any(String) as string } });
         expect(records.at(-1)).toMatchObject({ status: 507, error: expect.stringContaining(error.message.slice(0, 30)) as string });
       }
       // Reading goes on, and so does the readiness check.

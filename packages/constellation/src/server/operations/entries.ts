@@ -3,8 +3,9 @@ import { jsonText } from "../http.js";
 import { type LayerGlossary, type SameText, layerGlossary, textGlossary } from "../overview.js";
 import { MAX_LAYERS, layerKeys, sameTextQuery } from "../parse.js";
 import { EXAMPLES } from "./examples.js";
-import { defineOperation, errorAnswer, refusals } from "./operation.js";
-import { describes, entity, marks, placedDraft, reviews } from "./schemas.js";
+import { BODY_REFUSALS, SAVE_BROKE, defineOperation, entryRefusals, errorAnswer, refusals } from "./operation.js";
+import { ANSWERS_OVERVIEW, SAVED, overview } from "./overview.js";
+import { changeFields, describes, entity, marks, placedDraft, reviews, scope, version } from "./schemas.js";
 
 const sameFields = {
   publish: marks.publish,
@@ -112,5 +113,59 @@ export const entryOperations = [
       500: errorAnswer("Something went wrong."),
     },
     handle: ({ request }, { exportGlossary }) => exportGlossary(search(request)),
+  }),
+  defineOperation({
+    id: "importEntries",
+    method: "POST",
+    path: "/api/import",
+    params: {},
+    summary: "Draft the entries of a file",
+    description: "An entry that someone else drafted another way stays as it is, and the answer lists it. The rest is drafted together.",
+    audience: "workspace",
+    signIn: "person",
+    body: {
+      schema: z.object({
+        format: z.string().describe("The id of a format that can import, from the overview's formats."),
+        scope: scope.describe("The layer to import into."),
+        content: z.string().max(5_000_000).describe("The file's text."),
+      }),
+      example: EXAMPLES.sent.import,
+    },
+    answers: {
+      200: {
+        description: `What the file says was drafted, apart from the conflicts. ${ANSWERS_OVERVIEW}`,
+        schema: z.object({
+          ...overview.shape,
+          imported: z.int().describe("How many entries were drafted."),
+          conflicts: z.array(entity).describe("Entries of the file that someone else drafted another way, as the file says them."),
+          theirs: z.array(z.object({ ...changeFields, version })).describe("The drafts that stayed."),
+        }),
+        example: EXAMPLES.imported,
+      },
+      ...refusals(...BODY_REFUSALS, ...entryRefusals(400), "CHANGED_MEANWHILE", "DRAFTS_FULL"),
+      500: SAVE_BROKE,
+    },
+    handle: ({ me, body }, { importEntries }) => importEntries(me, body),
+  }),
+  defineOperation({
+    id: "keepFlagged",
+    method: "POST",
+    path: "/api/reviews/keep",
+    params: {},
+    summary: "Keep flagged entries as they are",
+    description: "Clears their review flags. It publishes nothing, but takes the right to publish in each entry's layer.",
+    audience: "workspace",
+    signIn: "person",
+    body: {
+      schema: z.object({
+        flags: z
+          .array(z.object({ ref: z.string().max(300), at: z.string().max(100).describe("The flag's at, as the person saw it.") }))
+          .min(1)
+          .max(5000),
+      }),
+      example: EXAMPLES.sent.keep,
+    },
+    answers: { 200: SAVED, ...refusals(...BODY_REFUSALS, "PUBLISH_NOT_ALLOWED", "REVIEW_FLAG_CHANGED"), 500: SAVE_BROKE },
+    handle: ({ me, body }, { keepFlagged }) => keepFlagged(me, body),
   }),
 ];

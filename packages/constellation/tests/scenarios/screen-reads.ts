@@ -73,7 +73,7 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
     const workspace = (as?: string) => read<WorkspaceSummary>("/api/workspace", as);
     const glossary = (...layers: string[]) => read<LayerGlossary>(glossaryOf(...layers));
     const write = async (path: string, body: object, as = ADMIN) => {
-      const answer = await call<ConstellationOverview>(`${path}?answer=overview`, body, as);
+      const answer = await call<ConstellationOverview>(path, body, as);
       expect(answer.status, answer.body.error).toBe(200);
       return answer.body;
     };
@@ -315,7 +315,7 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
             const item = old ? { ref: entityRef(entity), after: null, base: entity } : { after: entity, base: null };
             const saved = await call<{ drafts: { ref: string; version: string }[] }>("/api/drafts", { items: [item] }, as);
             const drafts = saved.body.drafts.map(({ ref, version }) => ({ ref, version }));
-            const { status, body } = await call("/api/publish?answer=overview", { drafts, note: "" }, as);
+            const { status, body } = await call("/api/publish", { drafts, note: "" }, as);
             expect([200, 403], body.error).toContain(status);
             expect(access[layer], `${as} in ${layer}`).toEqual({ publish: status === 200 });
             if (status === 200) (allowed[as] ??= []).push(layer);
@@ -664,7 +664,7 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         ["return", ADMIN],
         ["withdraw", EDITOR],
       ] as const) {
-        const { status, body } = await call(`${path}/${action}?answer=overview`, {}, as);
+        const { status, body } = await call(`${path}/${action}`, {}, as);
         expect([status, body.code], action).toEqual([409, "REQUEST_CLOSED"]);
       }
     });

@@ -62,10 +62,12 @@ const PUBLIC: About = {
 /** The workspace's own document, committed as `workspace-openapi.json` and served by nothing. */
 export const WORKSPACE: About = {
   title: "PolyStella Constellation workspace API",
-  version: "0.1.0",
-  description: `What the workspace, Constellation's own web app, reads. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.
+  version: "0.2.0",
+  description: `What the workspace, Constellation's own web app, reads, drafts and publishes. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.
 
-Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. A refusal also has a \`code\` that stays the same when its words change. An unexpected error, \`500\`, has none, and neither has the \`404\` or \`405\` for an address or method that doesn't exist, such as a name its parameter doesn't allow.`,
+Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. A refusal also has a \`code\` that stays the same when its words change. An unexpected error, \`500\`, has none, and neither has the \`404\` or \`405\` for an address or method that doesn't exist, such as a name its parameter doesn't allow.
+
+A refusal with a \`code\` stored nothing of this save, so correct what it says and send it again. A \`500\` doesn't promise that: the save can have gone through before something failed. Load again what it changes before you send it a second time. Each code says what it means, and then what helps.`,
   securitySchemes: {
     personSignIn: {
       type: "apiKey",

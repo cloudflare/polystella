@@ -17,7 +17,6 @@ import {
   JSON_HEADERS,
   NOBODY,
   NO_KEY,
-  OLD_PAGE,
   ORIGIN,
   type RouteHost,
   SIGN_IN,
@@ -154,7 +153,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
     async function publishNow(entity: ReturnType<typeof rule> | ReturnType<typeof dnt>): Promise<void> {
       await h.must(app, "/api/drafts", saving(entity));
       const preview = await h.must(app, "/api/preview", { drafts: await draftsNamed(`${entity.kind}:${entity.value.id}`) });
-      await h.must(app, "/api/publish?answer=overview", preview.publish);
+      await h.must(app, "/api/publish", preview.publish);
     }
 
     it("saves, lists, previews, publishes and discards drafts", async () => {
@@ -162,19 +161,18 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await step({ ...ok(SAVED), writes: ["+drafts", "+publishes"] }, "/api/drafts", "/api/drafts", saving(dnt("d5", "Widget")));
       await step(
         {
-          ...fail(409, "Someone else changed this since you opened it. Nothing was saved."),
-          says: `409 "Someone else changed this since you opened it. Nothing was saved." {${SAVED}}`,
+          says: `409 "Someone else changed this since you opened it. Nothing was saved." [ENTRIES_CHANGED] {${SAVED}}`,
         },
         "/api/drafts",
         "/api/drafts",
         saving(dnt("d5", "Widgets"), dnt("d5", "Never seen") as Body),
       );
-      await step(OLD_PAGE, "/api/drafts", "/api/drafts", { items: [{ after: dnt("d6", "Old tab") }] });
+      const unseen = fail(400, "items[0].base must be the entry you saw, or null when there was none", "INVALID_REQUEST");
+      await step(unseen, "/api/drafts", "/api/drafts", { items: [{ after: dnt("d6", "Not seen") }] });
       const named = await step(ok("headlines"), "/api/drafts/headlines", "/api/drafts/headlines", { refs: ["dnt:d3"] });
       expect(named.headlines).toMatchObject([{ ref: "dnt:d3", kind: "New term", title: "Gadget", by: ADMIN }]);
       const discard = { drafts: await draftsNamed("dnt:d5") };
-      await step(overview("+drafts", "-drafts"), "/api/drafts/discard", "/api/drafts/discard?answer=overview", discard);
-      await step(OLD_PAGE, "/api/drafts/discard", "/api/drafts/discard", discard);
+      await step(overview("+drafts", "-drafts"), "/api/drafts/discard", "/api/drafts/discard", discard);
 
       const drafts = await draftsNamed("dnt:d3");
       const preview = await step(ok("conflicts,discarded,lines,publish,request,sources,titles,unchanged"), "/api/preview", "/api/preview", {
@@ -183,21 +181,21 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await step(
         fail(409, "Someone else published since you opened this. Check what it does now, then try again.", "PUBLISHED_SINCE"),
         "/api/publish",
-        "/api/publish?answer=overview",
+        "/api/publish",
         { drafts, fingerprint: "0.stale" },
       );
       await step(
-        fail(409, "This isn't what the preview showed. Check the new preview, then try again."),
+        fail(409, "This isn't what the preview showed. Check the new preview, then try again.", "PREVIEW_OUTDATED"),
         "/api/publish",
-        "/api/publish?answer=overview",
+        "/api/publish",
         { drafts, fingerprint: "9.other" },
       );
       const noStore = h.app({ ...options, snapshots: { put: () => Promise.reject(new Error("full")), get: h.snapshots.get } });
-      await step(BROKE, "/api/publish", "/api/publish?answer=overview", preview.publish, { on: noStore });
+      await step(BROKE, "/api/publish", "/api/publish", preview.publish, { on: noStore });
       await step(
         overview("+drafts", "+entities", "+events", "+publishes", "+releases", "+snapshot", "-drafts", "-reviews"),
         "/api/publish",
-        "/api/publish?answer=overview",
+        "/api/publish",
         preview.publish,
       );
       check();
@@ -206,14 +204,14 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
     it("opens, withdraws, returns and approves requests", async () => {
       const ask = async (entity: Body) => {
         const ref = await save(entity);
-        await step(overview("+drafts", "+events", "+publishes", "+requests", "-drafts"), "/api/requests", "/api/requests?answer=overview", {
+        await step(overview("+drafts", "+events", "+publishes", "+requests", "-drafts"), "/api/requests", "/api/requests", {
           drafts: await draftsNamed(ref),
           note: "please",
         });
         const { requests } = (await h.must(app, "/api/overview")) as { requests: { id: string; status: string }[] };
         return String(requests.find((r) => r.status === "pending")?.id);
       };
-      const settle = (id: string, verb: string) => `/api/requests/${id}/${verb}?answer=overview`;
+      const settle = (id: string, verb: string) => `/api/requests/${id}/${verb}`;
       const statuses = async (ids: string[]) => {
         const { requests } = (await h.must(app, "/api/overview")) as { requests: { id: string; status: string }[] };
         return ids.map((id) => requests.find((r) => r.id === id)?.status);
@@ -248,7 +246,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await step(
         { ...ok(`conflicts,${OVERVIEW.says.slice(5, -1)},imported,theirs`.split(",").sort().join(",")), writes: ["+drafts", "+publishes"] },
         "/api/import",
-        "/api/import?answer=overview",
+        "/api/import",
         content,
       );
       await step(
@@ -257,42 +255,45 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         "/api/export?format=nope&project=bookshop&locale=pt-PT",
       );
 
-      const pin = "/api/projects/bookshop/pin?answer=overview";
+      const pin = "/api/projects/bookshop/pin";
       await publishNow(dnt("p1", "Pulley"));
       await step(overview("+events", "+source_delivery"), "/api/projects/{project}/pin", pin, { source: "default", release: 1 });
       // The pin is what a download gets, though a later release exists.
       expect(await h.must(app, "/api/v1/glossaries/bookshop/default", undefined, machine())).toMatchObject({ release: 1 });
-      await step(fail(400, "Bookshop · Default has no release 99"), "/api/projects/{project}/pin", pin, { source: "default", release: 99 });
-      await step(fail(404, "No project called nope"), "/api/projects/{project}/pin", "/api/projects/nope/pin?answer=overview", {
+      await step(fail(400, "Bookshop · Default has no release 99", "INVALID_REQUEST"), "/api/projects/{project}/pin", pin, {
+        source: "default",
+        release: 99,
+      });
+      await step(fail(404, "No project called nope", "PROJECT_NOT_FOUND"), "/api/projects/{project}/pin", "/api/projects/nope/pin", {
         source: "default",
         release: null,
       });
       await h.must(app, pin, { source: "default", release: null });
       const editor = { email: EDITOR, name: "Roberta", grants: [at("bookshop", "pt-PT", "*")] };
-      await step(overview("+events", "+people"), "/api/people", "/api/people?answer=overview", editor);
+      await step(overview("+events", "+people"), "/api/people", "/api/people", editor);
 
       await h.db.batch([{ sql: "INSERT INTO reviews (ref, reason, at) VALUES ('dnt:d1', 'parent changed', 'now')" }]);
       const flags = { flags: [{ ref: "dnt:d1", at: "now" }] };
-      await step(overview("+events", "-reviews"), "/api/reviews/keep", "/api/reviews/keep?answer=overview", flags);
+      await step(overview("+events", "-reviews"), "/api/reviews/keep", "/api/reviews/keep", flags);
       await step(
-        fail(409, "This review changed since you looked. Reload and check it again."),
+        fail(409, "This review changed since you looked. Reload and check it again.", "REVIEW_FLAG_CHANGED"),
         "/api/reviews/keep",
-        "/api/reviews/keep?answer=overview",
+        "/api/reviews/keep",
         {
           flags: [{ ref: "dnt:gone", at: "now" }],
         },
       );
 
-      const models = "/api/model-settings?answer=overview";
+      const models = "/api/model-settings";
       const chosen = { scope: at("shared"), settings: { chain: ["alpha"] } };
       await step(overview("+events", "+model_setting_changes", "+model_settings"), "/api/model-settings", models, chosen);
       await step(
-        fail(409, "Someone changed the model settings for Global since you loaded them. Reload and try again."),
+        fail(409, "Someone changed the model settings for Global since you loaded them. Reload and try again.", "MODEL_SETTINGS_CHANGED"),
         "/api/model-settings",
         models,
         chosen,
       );
-      await step(overview("+events", "+model_prices"), "/api/model-prices", "/api/model-prices?answer=overview", {
+      await step(overview("+events", "+model_prices"), "/api/model-prices", "/api/model-prices", {
         model: "alpha",
         price: { inputPerMillion: 1, outputPerMillion: 2 },
       });
@@ -309,7 +310,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       );
       await step(
         {
-          says: '429 "Prices were just updated. Try again in N seconds." <cache-control: no-store; content-type: application/json; charset=utf-8; retry-after: N>',
+          says: '429 "Prices were just updated. Try again in N seconds." [PRICES_REFRESH_TOO_SOON] <cache-control: no-store; content-type: application/json; charset=utf-8; retry-after: N>',
         },
         refresh,
         refresh,
@@ -328,7 +329,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       );
       const path = `/api/service-accounts/${String(created.id)}`;
       const route = "/api/service-accounts/{id}";
-      await step(overview("+events", "~service_accounts"), route, `${path}?answer=overview`, {
+      await step(overview("+events", "~service_accounts"), route, path, {
         name: "Reads",
         grants: [],
         disabled: false,
@@ -337,16 +338,19 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         name: "Second",
       });
       const identity = { name: "Ci", subject: `${"c".repeat(32)}.access` };
-      await step(overview("+credentials", "+events"), `${route}/identities`, `${path}/identities?answer=overview`, identity);
+      await step(overview("+credentials", "+events"), `${route}/identities`, `${path}/identities`, identity);
       await step(
-        { ...fail(409, "That machine identity is already linked. Revoke that link first."), writes: ["+credentials", "+events"] },
+        {
+          ...fail(409, "That machine identity is already linked. Revoke that link first.", "IDENTITY_ALREADY_LINKED"),
+          writes: ["+credentials", "+events"],
+        },
         `${route}/identities`,
-        `${path}/identities?answer=overview`,
+        `${path}/identities`,
         identity,
       );
-      const revoke = `${path}/credentials/${String(added.id)}/revoke?answer=overview`;
+      const revoke = `${path}/credentials/${String(added.id)}/revoke`;
       await step(overview("+events", "~credentials"), `${route}/credentials/{credential}/revoke`, revoke, {});
-      await step(fail(409, "This is already revoked"), `${route}/credentials/{credential}/revoke`, revoke, {});
+      await step(fail(409, "This is already revoked", "CREDENTIAL_REVOKED"), `${route}/credentials/{credential}/revoke`, revoke, {});
       const glossary = "/api/v1/glossaries/{project}/{source}";
       const address = "/api/v1/glossaries/bookshop/default";
       await step(NO_KEY, glossary, address, undefined, { as: machine(String(added.secret)) });
@@ -373,7 +377,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         { ...without, writes: ["~credentials"] },
       );
       await step(
-        fail(403, "This service account can't draft dnt:m0"),
+        fail(403, "This service account can't draft dnt:m0", "DRAFT_NOT_ALLOWED"),
         "/api/v1/requests",
         "/api/v1/requests",
         saving(dnt("m0", "Bolt")),
@@ -409,7 +413,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       const withdraw = `/api/v1/requests/${String(request.id)}/withdraw`;
       // Another account can't touch it, and hears what it would about a request that isn't there.
       await step(
-        fail(404, "This service account has no such request"),
+        fail(404, "This service account has no such request", "REQUEST_NOT_FOUND"),
         "/api/v1/requests/{id}/withdraw",
         withdraw,
         {},
@@ -421,7 +425,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await step({ ...ok("id,status"), writes: ["+events", "+requests"] }, "/api/v1/requests/{id}/withdraw", withdraw, {}, own);
       await step(fail(409, "This request is already closed", "REQUEST_CLOSED"), "/api/v1/requests/{id}/withdraw", withdraw, {}, own);
       await step(
-        fail(400, "Nothing to request: every item matches what's published"),
+        fail(400, "Nothing to request: every item matches what's published", "INVALID_REQUEST"),
         "/api/v1/requests",
         "/api/v1/requests",
         saving(published),
@@ -514,61 +518,61 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
 
     it("lets a person do what their grants cover, and no more", async () => {
       const editor = { as: person(EDITOR) };
-      await h.must(app, "/api/people?answer=overview", { email: EDITOR, name: "Roberta", grants: [at("bookshop", "pt-PT", "*")] });
-      const other = fail(403, "You can't publish to bookshop:all:fr-FR. Request approval instead.");
+      await h.must(app, "/api/people", { email: EDITOR, name: "Roberta", grants: [at("bookshop", "pt-PT", "*")] });
+      const other = fail(403, "You can't publish to bookshop:all:fr-FR. Request approval instead.", "PUBLISH_NOT_ALLOWED");
       const mine = await save(term("e1", at("bookshop", "pt-PT"), "Cart", "Carrinho"), person(EDITOR));
       const theirs = await save(term("e2", at("bookshop", "fr-FR"), "Cart", "Panier"), person(EDITOR));
       const publish = async (ref: string) => {
         const drafts = await draftsNamed(ref);
         return (await h.must(app, "/api/preview", { drafts })).publish as Body;
       };
-      await step(other, "/api/publish", "/api/publish?answer=overview", await publish(theirs), editor);
+      await step(other, "/api/publish", "/api/publish", await publish(theirs), editor);
       await step(
         overview("+drafts", "+entities", "+events", "+publishes", "+releases", "+snapshot", "-drafts", "-reviews"),
         "/api/publish",
-        "/api/publish?answer=overview",
+        "/api/publish",
         await publish(mine),
         editor,
       );
       await step(
-        fail(403, "You can't change how bookshop/default is delivered"),
+        fail(403, "You can't change how bookshop/default is delivered", "PIN_NOT_ALLOWED"),
         "/api/projects/{project}/pin",
-        "/api/projects/bookshop/pin?answer=overview",
+        "/api/projects/bookshop/pin",
         { source: "default", release: null },
         editor,
       );
       await step(
-        fail(403, "You can't change model settings for Global: that needs publish rights on it"),
+        fail(403, "You can't change model settings for Global: that needs publish rights on it", "PUBLISH_NOT_ALLOWED"),
         "/api/model-settings",
-        "/api/model-settings?answer=overview",
+        "/api/model-settings",
         { scope: at("shared"), settings: null, revision: 1 },
         editor,
       );
       await h.db.batch([{ sql: "INSERT OR REPLACE INTO reviews (ref, reason, at) VALUES ('dnt:d1', 'parent changed', 'x')" }]);
       await step(
-        fail(403, "You can't publish to shared:all:global, so you can't keep these entries."),
+        fail(403, "You can't publish to shared:all:global, so you can't keep these entries.", "PUBLISH_NOT_ALLOWED"),
         "/api/reviews/keep",
-        "/api/reviews/keep?answer=overview",
+        "/api/reviews/keep",
         { flags: [{ ref: "dnt:d1", at: "x" }] },
         editor,
       );
       await step(
-        fail(403, "Only admins can manage people"),
+        fail(403, "Only admins can manage people", "ADMINS_ONLY"),
         "/api/people",
-        "/api/people?answer=overview",
+        "/api/people",
         { email: EDITOR, name: "R", grants: [] },
         editor,
       );
 
-      await h.must(app, "/api/requests?answer=overview", { drafts: await draftsNamed(theirs) });
+      await h.must(app, "/api/requests", { drafts: await draftsNamed(theirs) });
       const { requests } = (await h.must(app, "/api/overview")) as { requests: { id: string; status: string }[] };
       const id = String(requests.find((r) => r.status === "pending")?.id);
-      await step(other, "/api/requests/{id}/approve", `/api/requests/${id}/approve?answer=overview`, {}, editor);
-      await step(other, "/api/requests/{id}/return", `/api/requests/${id}/return?answer=overview`, {}, editor);
+      await step(other, "/api/requests/{id}/approve", `/api/requests/${id}/approve`, {}, editor);
+      await step(other, "/api/requests/{id}/return", `/api/requests/${id}/return`, {}, editor);
       await step(
-        fail(403, "Only the person who asked can withdraw a request"),
+        fail(403, "Only the person who asked can withdraw a request", "NOT_YOUR_REQUEST"),
         "/api/requests/{id}/withdraw",
-        `/api/requests/${id}/withdraw?answer=overview`,
+        `/api/requests/${id}/withdraw`,
         {},
         editor,
       );
@@ -588,7 +592,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       const after = { kind: "project", value: { ...project, sources: project.sources.slice(0, 1) } };
       await h.must(app, "/api/drafts", saving(after, before));
       const preview = await h.must(app, "/api/preview", { drafts: await draftsNamed("project:bookshop") });
-      await h.must(app, "/api/publish?answer=overview", preview.publish);
+      await h.must(app, "/api/publish", preview.publish);
       const route = "/api/v1/glossaries/{project}/{source}";
       await h.forget();
       await step(fail(410, "bookshop/help was deleted"), route, "/api/v1/glossaries/bookshop/help", undefined, {
@@ -610,6 +614,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       const no = fail(
         507,
         "Constellation has no room left, so this wasn't saved. Discard drafts nobody needs, or ask an admin to make room.",
+        "STORAGE_FULL",
       );
       const unsaved = { ...no, writes: ["+drafts", "+people", "+publishes"], log: "error" };
       await step(unsaved, "/api/drafts", "/api/drafts", saving(dnt("full", "Full")), { on: packed });
@@ -730,11 +735,10 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await step(
         overview("+events", "-passkeys", "-recovery_links", "-sessions", "-sign_in_links", "~people"),
         route("revoke"),
-        `${route("revoke")}?answer=overview`,
+        route("revoke"),
         { email: NOBODY },
         admin,
       );
-      await step(OLD_PAGE, route("revoke"), route("revoke"), { email: NOBODY }, admin);
       await step(
         { says: session.replace("=TOKEN;", "=;").replace("Max-Age=2592000", "Max-Age=0"), writes: ["-sessions"] },
         route("sign-out"),

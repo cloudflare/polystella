@@ -155,6 +155,18 @@ export const placedDraft = z
   .object({ ...changeFields, version, stored: z.int().describe("Orders drafts with the same at.") })
   .meta({ id: "PlacedDraft" });
 
+/** A draft as the person who sends it, or asked for the preview, saw it. */
+export const seenDraft = z
+  .object({ ref: z.string().max(300), version: z.string().max(100).describe("The draft's version when they saw it.") })
+  .meta({ id: "SeenDraft" });
+
+export const note = z.string().max(2000);
+
+export const movePins = z
+  .array(z.object({ project: z.string(), source: z.string() }))
+  .optional()
+  .describe("Pinned content sources whose pin moves to the release this makes.");
+
 const requestStatus = openCodes(["pending", "approved", "changes", "withdrawn", "closed"], {
   pending: "Waits for a publisher.",
   approved: "Published.",

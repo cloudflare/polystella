@@ -651,7 +651,7 @@ describe("what a preview refuses", () => {
     ["nothing", {}, 400, /^Send one of drafts, request and project$/],
     ["two at once", { drafts: [], request: "x" }, 400, /^Send one of/],
     ["no drafts", { drafts: [] }, 400, /^Pick at least one/],
-    ["drafts that aren't a list", { drafts: "all" }, 400, /^This page is from before an update/],
+    ["drafts that aren't a list", { drafts: "all" }, 400, /^drafts must list the ref and version/],
     ["another version of a draft", { drafts: [{ ref: "term:w", version: "old" }] }, 409, /some of these drafts changed or are gone/],
     ["a draft that is gone", { drafts: [{ ref: "term:gone", version: "1" }] }, 409, /some of these drafts changed or are gone/],
     ["a request that isn't there", { request: "gone" }, 404, /^No such request$/],
@@ -659,7 +659,7 @@ describe("what a preview refuses", () => {
     ["a project id that is a number", { project: { id: 2024, after: null } }, 400, /./],
     ["a project that is null", { project: null }, 400, /./],
     ["a request that is null", { request: null }, 400, /./],
-    ["drafts that are null", { drafts: null }, 400, /^This page is from before an update/],
+    ["drafts that are null", { drafts: null }, 400, /^drafts must list the ref and version/],
     ["a draft whose ref isn't text", { drafts: [{ ref: 1, version: "x" }] }, 400, /./],
     ["a draft without a version", { drafts: [{ ref: "term:w" }] }, 400, /./],
     ["a project under another id", { project: { id: "blog", after: { ...named("shop").value } } }, 400, /must have the id/],
@@ -669,7 +669,7 @@ describe("what a preview refuses", () => {
     const before = await everything(db);
     const answer = await call("/api/preview", body);
     expect([answer.status, answer.body.error]).toEqual([status, expect.stringMatching(error)]);
-    expect(answer.body.code).toBe(status === 404 ? "REQUEST_NOT_FOUND" : undefined);
+    expect(answer.body.code).toBe({ 400: "INVALID_REQUEST", 404: "REQUEST_NOT_FOUND", 409: "DRAFTS_CHANGED" }[status]);
     expect(await everything(db)).toEqual(before);
   });
 
@@ -720,9 +720,15 @@ describe("publishing what a preview showed, after something changed", () => {
   const DRAFTS = /some of these drafts changed or are gone/;
   const REMOVES = /^What this removes changed since it was reviewed/;
   type World = Awaited<ReturnType<typeof opened>>;
-  it.each<[string, Change[], (w: World) => Promise<unknown>, RegExp, (string | undefined)?]>([
-    ["a picked draft was stored again", [edit], ({ db }) => db.batch([saveDraft({ ...edit, at: "2026-12-30" })]), DRAFTS],
-    ["a picked draft is gone", [edit], ({ db }) => db.batch([{ sql: "DELETE FROM drafts WHERE ref = 'term:own'" }]), DRAFTS],
+  it.each<[string, Change[], (w: World) => Promise<unknown>, RegExp, string]>([
+    ["a picked draft was stored again", [edit], ({ db }) => db.batch([saveDraft({ ...edit, at: "2026-12-30" })]), DRAFTS, "DRAFTS_CHANGED"],
+    [
+      "a picked draft is gone",
+      [edit],
+      ({ db }) => db.batch([{ sql: "DELETE FROM drafts WHERE ref = 'term:own'" }]),
+      DRAFTS,
+      "DRAFTS_CHANGED",
+    ],
     [
       "someone published something else",
       [edit],
@@ -733,61 +739,75 @@ describe("publishing what a preview showed, after something changed", () => {
       /^Someone else published since you opened this/,
       "PUBLISHED_SINCE",
     ],
-    ["a draft was added to what it removes", [removal], ({ db }) => db.batch([saveDraft(late)]), REMOVES],
+    ["a draft was added to what it removes", [removal], ({ db }) => db.batch([saveDraft(late)]), REMOVES, "PREVIEW_OUTDATED"],
     [
       "a draft in what it removes was stored again",
       [removal, late],
       ({ db }) => db.batch([saveDraft({ ...late, at: "2026-12-30" })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
     [
       "a draft in what it removes got another text, with the same id and time",
       [removal, late],
       ({ db }) => db.batch([saveDraft({ ...late, after: word("late", at("blog", "ja-JP", "app"), "cart", "y") })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
     [
       "a draft in what it removes is gone",
       [removal, late],
       ({ db }) => db.batch([{ sql: "DELETE FROM drafts WHERE ref = 'term:late'" }]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
-    ["someone asked for a change inside it", [removal], ({ db }) => db.batch([saveRequest(asked([late]))]), REMOVES],
+    ["someone asked for a change inside it", [removal], ({ db }) => db.batch([saveRequest(asked([late]))]), REMOVES, "PREVIEW_OUTDATED"],
     [
       "someone asked for a change partly inside it",
       [removal],
       ({ db }) => db.batch([saveRequest(asked([late, other]))]),
       /^This would remove part of/,
+      "REMOVAL_BLOCKED",
     ],
     [
       "a request inside it was withdrawn",
       [removal],
       ({ db }) => db.batch([saveRequest({ ...asked([late]), status: "withdrawn" })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
     [
       "a review flag was raised inside it",
       [removal],
       ({ db }) => db.batch([raiseReview({ ref: "term:app", reason: "changed", at: "2" })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
-    ["a source inside it was pinned", [removal], ({ db }) => db.batch([pinned]), REMOVES],
+    ["a source inside it was pinned", [removal], ({ db }) => db.batch([pinned]), REMOVES, "PREVIEW_OUTDATED"],
     [
       "someone got rights inside it",
       [removal],
       ({ db }) =>
         db.batch([savePerson({ email: "ada@example.com", name: "Ada", grants: [{ project: "blog", source: "app", locale: "*" }] })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
-    ["model settings were saved inside it", [removal], ({ db }) => db.batch([appSettings(1)]), REMOVES],
-    ["model settings inside it were saved again", [removal], ({ db }) => db.batch([appSettings(2)]), REMOVES],
-    ["a pin inside it moved", [removal], ({ db }) => db.batch([{ sql: "UPDATE source_delivery SET pin = 2" }]), REMOVES],
-    ["a review flag inside it was cleared", [removal], ({ db }) => db.batch([{ sql: "DELETE FROM reviews" }]), REMOVES],
+    ["model settings were saved inside it", [removal], ({ db }) => db.batch([appSettings(1)]), REMOVES, "PREVIEW_OUTDATED"],
+    ["model settings inside it were saved again", [removal], ({ db }) => db.batch([appSettings(2)]), REMOVES, "PREVIEW_OUTDATED"],
+    [
+      "a pin inside it moved",
+      [removal],
+      ({ db }) => db.batch([{ sql: "UPDATE source_delivery SET pin = 2" }]),
+      REMOVES,
+      "PREVIEW_OUTDATED",
+    ],
+    ["a review flag inside it was cleared", [removal], ({ db }) => db.batch([{ sql: "DELETE FROM reviews" }]), REMOVES, "PREVIEW_OUTDATED"],
     [
       "someone lost rights inside it",
       [removal],
       ({ db }) => db.batch([savePerson({ email: "ada@example.com", name: "Ada", grants: [] })]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
     [
       "a service account got rights inside it",
@@ -802,6 +822,7 @@ describe("publishing what a preview showed, after something changed", () => {
           }),
         ]),
       REMOVES,
+      "PREVIEW_OUTDATED",
     ],
   ])("refuses when %s, and writes nothing", async (what, changes, meanwhile, error, code) => {
     const world = await opened([blog, ...rest], ...changes);
@@ -837,27 +858,27 @@ describe("publishing what a preview showed, after something changed", () => {
     expect([both.status, both.body.error, both.body.code]).toEqual([
       409,
       expect.stringMatching(/^This isn't what the preview showed/),
-      undefined,
+      "PREVIEW_OUTDATED",
     ]);
   });
 
-  it.each<[string, (right: string) => string, string | undefined]>([
+  it.each<[string, (right: string) => string, string]>([
     ["an earlier publish", (right) => right.replace(/^\d+/, "1"), "PUBLISHED_SINCE"],
-    ["a later publish than there was", (right) => right.replace(/^\d+/, "3"), undefined],
-    ["the same publish, but something else", () => `2.${"0".repeat(64)}`, undefined],
-    ["no preview", () => "made up", undefined],
-    ["an approval, which starts with a digit", () => `1b${"0".repeat(62)}`, undefined],
-    ["a number that only starts like one", (right) => right.replace(/^\d+/, "1b"), undefined],
-    ["nothing before the dot", (right) => right.replace(/^\d+/, ""), undefined],
-    ["nothing", () => "", undefined],
-    ["a negative number", (right) => right.replace(/^\d+/, "-1"), undefined],
-    ["NaN", (right) => right.replace(/^\d+/, "NaN"), undefined],
-    ["Infinity", (right) => right.replace(/^\d+/, "Infinity"), undefined],
-    ["a number too big to be exact", (right) => right.replace(/^\d+/, "99999999999999999999"), undefined],
-    ["the right number written with zeros in front", (right) => `00${right}`, undefined],
-    ["the right one with a space after it", (right) => `${right} `, undefined],
-    ["the right one in capitals", (right) => right.toUpperCase(), undefined],
-    ["the right one with more after it", (right) => `${right}.x`, undefined],
+    ["a later publish than there was", (right) => right.replace(/^\d+/, "3"), "PREVIEW_OUTDATED"],
+    ["the same publish, but something else", () => `2.${"0".repeat(64)}`, "PREVIEW_OUTDATED"],
+    ["no preview", () => "made up", "PREVIEW_OUTDATED"],
+    ["an approval, which starts with a digit", () => `1b${"0".repeat(62)}`, "PREVIEW_OUTDATED"],
+    ["a number that only starts like one", (right) => right.replace(/^\d+/, "1b"), "PREVIEW_OUTDATED"],
+    ["nothing before the dot", (right) => right.replace(/^\d+/, ""), "PREVIEW_OUTDATED"],
+    ["nothing", () => "", "PREVIEW_OUTDATED"],
+    ["a negative number", (right) => right.replace(/^\d+/, "-1"), "PREVIEW_OUTDATED"],
+    ["NaN", (right) => right.replace(/^\d+/, "NaN"), "PREVIEW_OUTDATED"],
+    ["Infinity", (right) => right.replace(/^\d+/, "Infinity"), "PREVIEW_OUTDATED"],
+    ["a number too big to be exact", (right) => right.replace(/^\d+/, "99999999999999999999"), "PREVIEW_OUTDATED"],
+    ["the right number written with zeros in front", (right) => `00${right}`, "PREVIEW_OUTDATED"],
+    ["the right one with a space after it", (right) => `${right} `, "PREVIEW_OUTDATED"],
+    ["the right one in capitals", (right) => right.toUpperCase(), "PREVIEW_OUTDATED"],
+    ["the right one with more after it", (right) => `${right}.x`, "PREVIEW_OUTDATED"],
   ])("refuses a fingerprint from %s, and says that someone published only for a lower number", async (_what, sent, code) => {
     const { db, snapshots, call, drafts, preview } = await opened([blog, ...rest], edit);
     await db.batch([{ sql: "INSERT INTO publishes (number) VALUES (1), (2)" }]);
@@ -865,7 +886,7 @@ describe("publishing what a preview showed, after something changed", () => {
     expect(fingerprint).toMatch(/^2\.[0-9a-f]{64}$/);
     const before = await everything(db);
     const answer = await call("/api/publish", { drafts: await drafts(), fingerprint: sent(fingerprint) });
-    const text = code ? /^Someone else published since you opened this/ : /^This isn't what the preview showed/;
+    const text = code === "PUBLISHED_SINCE" ? /^Someone else published since you opened this/ : /^This isn't what the preview showed/;
     expect([answer.status, answer.body.error, answer.body.code]).toEqual([409, expect.stringMatching(text), code]);
     expect(await everything(db)).toEqual(before);
     expect(snapshots.entries.size).toBe(0);
@@ -874,10 +895,9 @@ describe("publishing what a preview showed, after something changed", () => {
   it("refuses a publish without a fingerprint, or with one that isn't text, and writes nothing", async () => {
     const { db, call, drafts } = await opened([blog, ...rest], edit);
     const before = await everything(db);
-    // As a tab from before previews sends it, also when it confirms a removal.
     for (const old of [{}, { confirm: "a".repeat(64) }]) {
       const answer = await call("/api/publish", { drafts: await drafts(), note: "", ...old });
-      expect([answer.status, answer.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
+      expect([answer.status, answer.body.error]).toEqual([400, "fingerprint must be the one of a preview of these drafts"]);
     }
     expect((await call("/api/publish", { drafts: await drafts(), fingerprint: 5 })).status).toBe(400);
     expect(await everything(db)).toEqual(before);

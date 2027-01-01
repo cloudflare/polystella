@@ -22,7 +22,6 @@ const PUBLISH = "/api/publish";
 const REQUEST = "/api/requests";
 const DISCARD = "/api/drafts/discard";
 const SAVE = "/api/drafts";
-const OLD_PAGE = "This page is from before an update. Reload it, then try again.";
 
 const textItem = (text: string, id = "tone") => ({ after: { kind: "rule", value: rule(id, id, GLOBAL, text) } satisfies Entity });
 
@@ -221,12 +220,12 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       expect(await state()).toMatchObject({ workspace, releases, requests, drafts: [] });
     });
 
-    it.each([PUBLISH, REQUEST, DISCARD])("%s tells a tab from before the update to reload", async (path) => {
+    it.each([PUBLISH, REQUEST, DISCARD])("%s refuses drafts without the version that was seen", async (path) => {
       await save("tone", "Be warm.");
       const before = await stored();
       expect(await call(path, { refs: ["rule:tone"], note: "" })).toMatchObject({
         status: 400,
-        body: { error: OLD_PAGE },
+        body: { error: "drafts must list the ref and version of each draft you saw", code: "INVALID_REQUEST" },
       });
       for (const drafts of [["rule:tone"], [{ ref: "rule:tone" }], [{ ref: "rule:tone", version: 1 }]])
         expect((await call(path, { drafts })).status).toBe(400);
@@ -620,25 +619,31 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         expect(base).toMatchObject({ value: { translation: "Korb " } });
         expect(base).not.toEqual(cart("Korb "));
         expect((await send({ after: cart("Warenkorb"), base })).status).toBe(200);
-        const { pattern: _pattern, ...old } = rule("old", "old", GLOBAL, "Be warm.");
-        const entity = { kind: "rule", value: old } as unknown as Entity;
+        const { sourceLocale, ...old } = project("old", ["pt-PT"]);
         await db.batch([
-          { sql: "INSERT INTO entities (ref, position, entity) VALUES ('rule:old', 1, ?)", params: [JSON.stringify(entity)] },
+          {
+            sql: "INSERT INTO entities (ref, position, entity) VALUES ('project:old', 1, ?)",
+            params: [JSON.stringify({ kind: "project", value: old })],
+          },
         ]);
-        const shown = (await state()).workspace.rules[0];
-        if (!shown) throw new Error("The old rule isn't shown");
-        expect((await send({ ...textItem("Be brief.", "old"), base: { kind: "rule", value: shown } })).status).toBe(200);
+        const shown = (await state()).workspace.projects.old;
+        if (!shown) throw new Error("The old project isn't shown");
+        const after: Entity = { kind: "project", value: { ...shown, sourceLocale } };
+        expect((await send({ after, base: { kind: "project", value: shown } })).status).toBe(200);
       });
 
-      it("tells a tab from before the update to reload", async () => {
-        expect(await send(textItem("Be warm."))).toMatchObject({ status: 400, body: { error: OLD_PAGE } });
+      it("refuses an item that doesn't say what was seen", async () => {
+        expect(await send(textItem("Be warm."))).toMatchObject({
+          status: 400,
+          body: { error: "items[0].base must be the entry you saw, or null when there was none", code: "INVALID_REQUEST" },
+        });
         expect((await state()).drafts).toEqual([]);
       });
 
-      it("tells a tab from before the update to reload when only some items say what was seen, and stores nothing", async () => {
+      it("refuses them all when only some items say what was seen, and stores nothing", async () => {
         expect(await send({ ...textItem("Be warm."), base: null }, textItem("Be brief.", "other"))).toMatchObject({
           status: 400,
-          body: { error: OLD_PAGE },
+          body: { error: "items[1].base must be the entry you saw, or null when there was none", code: "INVALID_REQUEST" },
         });
         expect((await state()).drafts).toEqual([]);
       });

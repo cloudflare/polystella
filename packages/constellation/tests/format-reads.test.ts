@@ -133,7 +133,7 @@ describe("what a format gets", { timeout: Math.max(60_000, SEEDS * 100) }, () =>
       const id = ids[random(ids.length)];
       if (id === undefined) continue;
       const { format, seen } = spy();
-      const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: at(id, "global"), content: "" });
+      const answer = await appOn(db, format)("/api/import", { format: "spy", scope: at(id, "global"), content: "" });
       expect(answer.status, answer.text).toBe(200);
       const [got] = seen;
       if (!got) throw new Error("the format didn't run");
@@ -188,7 +188,7 @@ describe("an import that writes into another project", () => {
     const db = await shop(cart("b", BLOG, "Korb"), cart("d", DOCS, "Korb"));
     const content = "blog:Wagen\ndocs:Karren";
     const { format, seen } = ownLayers(content);
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content });
     expect([answer.status, answer.imported]).toEqual([200, 2]);
     expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([["b"], ["b", "d"]]);
     expect((await draftsIn(db)).map(([ref]) => ref)).toEqual(["term:b", "term:d"]);
@@ -199,7 +199,7 @@ describe("an import that writes into another project", () => {
     const fresh: Entity = { kind: "project", value: project("fresh", ["de-DE"]) };
     await db.batch([myDraft(fresh), myDraft(cart("f", at("fresh", "de-DE"), "Korb"))]);
     const { format, seen } = ownLayers("fresh:Wagen");
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.imported]).toEqual([200, 1]);
     expect(seen.map((ws) => [Object.keys(ws.projects), ws.terms.map((t) => t.id)])).toEqual([
       [["blog", "docs", "fresh"], []],
@@ -211,7 +211,7 @@ describe("an import that writes into another project", () => {
   it.each([BLOG, at("nope", "de-DE")])("says an unknown project is unknown, as a save does (target %o)", async (target) => {
     const db = await shop();
     const { format, seen } = ownLayers("nope:Wagen");
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: target, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: target, content: "" });
     expect([answer.status, answer.error]).toEqual([400, "There's no project nope"]);
     expect(seen).toHaveLength(target === BLOG ? 1 : 0);
   });
@@ -219,7 +219,7 @@ describe("an import that writes into another project", () => {
   it("doesn't move an entry whose id another project's layer has", async () => {
     const db = await shop(cart("d", DOCS, "Korb"));
     const { format, seen } = spy(() => [cart("d", BLOG, "Wagen")]);
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.error]).toEqual([400, "An entry can't move to another layer; delete it and add it there"]);
     expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([[], ["d"]]);
     expect(await draftsIn(db)).toEqual([]);
@@ -230,7 +230,7 @@ describe("an import that writes into another project", () => {
     const fresh = at("fresh", "de-DE");
     await db.batch([myDraft({ kind: "project", value: project("fresh", ["de-DE"]) }), myDraft(cart("f", fresh, "Korb"))]);
     const { format, seen } = spy((ws) => [cart("f", fresh, `${ws.terms[0]?.translation}+file`)]);
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: fresh, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: fresh, content: "" });
     expect([answer.status, answer.imported]).toEqual([200, 1]);
     expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([["f"]]);
     expect((await draftsIn(db)).map(([ref, , after]) => [ref, after])).toContainEqual(["term:f", cart("f", fresh, "Korb+file")]);
@@ -246,7 +246,7 @@ describe("an import that writes into another project", () => {
     const db = await shop(cart("d", layer, "Korb"));
     if (how === "edited") await db.batch([myDraft(cart("d", layer, "Karren"))]);
     const { format } = spy(() => [cart("d", BLOG, "Wagen")]);
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.error]).toEqual([400, MOVE]);
     expect((await draftsIn(db)).map(([, , after]) => after)).toEqual(how === "edited" ? [cart("d", layer, "Karren")] : []);
   });
@@ -255,7 +255,7 @@ describe("an import that writes into another project", () => {
     const db = await shop(cart("d", BLOG, "Korb"));
     await db.batch([saveDraft({ ...change(cart("d", BLOG, "Korb"), cart("d", DOCS, "Korb")), by: ADMIN })]);
     const { format, seen } = spy(() => [cart("d", BLOG, "Wagen")]);
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect(answer.status, answer.text).toBe(200);
     expect(seen.map((ws) => ws.terms.map((t) => t.scope.project))).toEqual([["docs"], ["docs"]]);
   });
@@ -267,7 +267,7 @@ describe("an import that writes into another project", () => {
       const [drafted] = ws.terms;
       return [cart("d", BLOG, drafted ? `${drafted.translation}+file` : "file")];
     });
-    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect(answer.status, answer.text).toBe(200);
     expect(seen).toHaveLength(2);
     expect((await draftsIn(db)).map(([, , after]) => after)).toEqual([cart("d", BLOG, "Korb+file")]);
@@ -296,7 +296,7 @@ describe("a draft saved between what an import's format sees and what's written"
       },
       format,
     );
-    const load = () => call("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const load = () => call("/api/import", { format: "spy", scope: BLOG, content: "" });
     return { db, load, seen };
   }
   const saved = (translation: string, by: string, extra: Partial<Term> = {}) =>
@@ -375,7 +375,7 @@ describe("a draft saved between what an import's format sees and what's written"
       },
       format,
     );
-    const answer = await call("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    const answer = await call("/api/import", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.imported], answer.text).toEqual([200, 1]);
     expect((await draftsIn(db)).map(([ref]) => ref).filter((ref) => ref.startsWith("term:"))).toEqual(["term:c"]);
     expect(seen.length).toBeGreaterThan(1);
@@ -399,7 +399,7 @@ describe("the other routes that read less", () => {
   it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to a pin and an export", async (name) => {
     const db = await shop();
     const call = appOn(db, polystellaYaml);
-    const pin = await call(`/api/projects/${name}/pin?answer=overview`, { source: "default", release: 1 });
+    const pin = await call(`/api/projects/${name}/pin`, { source: "default", release: 1 });
     expect([pin.status, pin.error]).toEqual([404, `No project called ${name}`]);
 
     const exported = await call(`/api/export?format=polystella-yaml&project=${name}&locale=de-DE`);
@@ -410,11 +410,11 @@ describe("the other routes that read less", () => {
     const db = await shop();
     const call = appOn(db, spy().format);
     const target = at(name, "de-DE");
-    const imported = await call("/api/import?answer=overview", { format: "spy", scope: target, content: "" });
+    const imported = await call("/api/import", { format: "spy", scope: target, content: "" });
     expect([imported.status, imported.error]).toEqual([400, `There's no project ${name}`]);
     // A named source has its own name looked up in the project, before the missing project is refused.
     for (const scope of [target, at(name, "de-DE", "default")]) {
-      const settings = await call("/api/model-settings?answer=overview", { scope, settings: { chain: ["a"] }, revision: 0 });
+      const settings = await call("/api/model-settings", { scope, settings: { chain: ["a"] }, revision: 0 });
       expect([settings.status, settings.error]).toEqual([400, `There's no project ${name}`]);
     }
   });
@@ -427,13 +427,13 @@ describe("the other routes that read less", () => {
         sql: "INSERT INTO releases (project, source, number, locales, dropped, note, by, at, snapshot) VALUES ('blog', 'default', 1, '[]', '[]', '', 'x', '', '')",
       },
     ]);
-    const pin = await call("/api/projects/blog/pin?answer=overview", { source: "default", release: 1 });
+    const pin = await call("/api/projects/blog/pin", { source: "default", release: 1 });
     expect([pin.status, pin.error]).toEqual([200, undefined]);
-    const missing = await call("/api/projects/blog/pin?answer=overview", { source: "nope", release: 1 });
+    const missing = await call("/api/projects/blog/pin", { source: "nope", release: 1 });
     expect([missing.status, missing.error]).toEqual([404, "blog has no source nope"]);
-    const settings = await call("/api/model-settings?answer=overview", { scope: BLOG, settings: { chain: ["a"] }, revision: 0 });
+    const settings = await call("/api/model-settings", { scope: BLOG, settings: { chain: ["a"] }, revision: 0 });
     expect([settings.status, settings.error]).toEqual([200, undefined]);
-    const badLocale = await call("/api/model-settings?answer=overview", {
+    const badLocale = await call("/api/model-settings", {
       scope: at("blog", "ja-JP"),
       settings: { chain: ["a"] },
       revision: 0,

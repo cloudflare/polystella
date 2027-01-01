@@ -124,7 +124,7 @@ export async function problemsOf(sent: Request, response: Response, paths = PATH
 
 /**
  * `createConstellation`, whose apps fail the running test when a request or answer isn't what the documents say. With
- * "workspace", only its document counts and no request is cloned, which would change how an abandoned body is read.
+ * "workspace", only its document counts.
  */
 export function conforming(create: typeof createConstellation, only?: "workspace"): typeof createConstellation {
   const paths = only ? PATHS.filter(({ document }) => document === DOCUMENTS[1]) : PATHS;

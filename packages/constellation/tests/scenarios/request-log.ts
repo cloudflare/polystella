@@ -149,7 +149,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
         ],
       });
       const preview = await send("/api/preview", { drafts: state.drafts });
-      await send("/api/publish?answer=overview", preview.publish as object);
+      await send("/api/publish", preview.publish as object);
       const grants = [{ project: "bookshop", source: "default", locale: "*", permissions: ["glossary:read"] }];
       const account = await send("/api/service-accounts", { name: "Build", grants, key: { name: "CI" } });
       accountId = String(account.id);
@@ -181,7 +181,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
     it("puts the id in a 400, a 401 and a 404, whichever way the error is made", async () => {
       const bad = await post("/api/drafts", {});
       expect(bad.status).toBe(400);
-      expect(bad.body).toEqual({ error: "Send between 1 and 5000 items", requestId: bad.id });
+      expect(bad.body).toEqual({ error: "Send between 1 and 5000 items", code: "INVALID_REQUEST", requestId: bad.id });
       expect(bad.record).toMatchObject({ method: "POST", route: "/api/drafts" });
 
       email = null;
@@ -326,10 +326,10 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
     it("keeps discard and headlines apart from a draft's address, in what runs and what is logged", async () => {
       for (const [path, error] of [
-        ["/api/drafts/discard", "This page is from before an update. Reload it, then try again."],
+        ["/api/drafts/discard", "drafts must list the ref and version of each draft you saw"],
         ["/api/drafts/headlines", "Send between 1 and 100 refs"],
       ] as const) {
-        const posted = await post(path, { drafts: [] });
+        const posted = await post(path, {});
         expect([posted.status, posted.body.error, posted.record.route], path).toEqual([400, error, path]);
         const read = await call(path);
         expect([read.status, read.headers.get("allow"), read.record.route], path).toEqual([405, "POST", path]);
@@ -371,8 +371,8 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
     it("puts the id in a 409, a 410, a 413, a 415 and a 429, and logs their routes", async () => {
       const identity = { name: "Deploy", subject: `${"a".repeat(32)}.access` };
-      expect((await post(`/api/service-accounts/${accountId}/identities?answer=overview`, identity)).status).toBe(200);
-      const taken = await post(`/api/service-accounts/${accountId}/identities?answer=overview`, identity);
+      expect((await post(`/api/service-accounts/${accountId}/identities`, identity)).status).toBe(200);
+      const taken = await post(`/api/service-accounts/${accountId}/identities`, identity);
       expect(taken.status).toBe(409);
       expect(taken.record.route).toBe("/api/service-accounts/{id}/identities");
 
@@ -382,7 +382,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const many = { id: "many", label: "Many", import: () => Array.from({ length: 5001 }, () => ({})) };
       const importing = { method: "POST", headers: { "content-type": "application/json" } };
       const big = await call(
-        "/api/import?answer=overview",
+        "/api/import",
         { ...importing, body: JSON.stringify({ format: "many", scope: BOOKSHOP_PT, content: "" }) },
         build({ formats: [many as never] }),
       );
@@ -395,7 +395,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
         await post("/api/drafts", (await asSeenNow({ items: [{ after: { kind: "project", value } }] }, read)) as object);
         const state = await read();
         const preview = await post("/api/preview", { drafts: state.drafts });
-        expect((await post("/api/publish?answer=overview", preview.body.publish)).status).toBe(200);
+        expect((await post("/api/publish", preview.body.publish)).status).toBe(200);
       };
       await publish(cafe);
       const grants = [{ project: "cafe", source: "old", locale: "*", permissions: ["glossary:read"] }];

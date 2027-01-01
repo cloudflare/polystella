@@ -7,7 +7,8 @@ import type { ApprovalRequest, Change, Entity } from "../../changes.js";
 import { markOf } from "../../marks.js";
 import { type Project, sourceLocaleOf, sourceLocales } from "../../model.js";
 import type { DraftList, FullDraft, OpenedRequest } from "../drafts.js";
-import type { ConstellationOverview } from "../handler.js";
+import type { DraftsPreview } from "../preview.js";
+import type { ConstellationOverview, EntriesAnswer } from "../handler.js";
 import type { ReviewFlag } from "../../reviews.js";
 import type { LayerGlossary, SameText, WorkspaceSummary } from "../overview.js";
 import type { PlacedDraft } from "../store.js";
@@ -240,6 +241,63 @@ const draftList: DraftList = {
 
 const draft: FullDraft = { draft: { ...ADDED_CHANGE, version: ADDED.version }, overrides: null };
 
+const SEEN = DRAFTS.map(({ ref, version }) => ({ ref, version }));
+const ADDED_AGAIN: PlacedDraft = { ...ADDED, version: "3333333333333333", stored: 3 };
+
+/** What people send. */
+const sent = {
+  import: { format: "my-csv", scope: PT, content: "gift card,cartão-presente" },
+  saveDrafts: {
+    items: [
+      { after: EDITED.after, base: EDITED.before },
+      { after: ADDED.after, base: null },
+    ],
+  },
+  drafts: { drafts: SEEN },
+  headlines: { refs: SEEN.map(({ ref }) => ref) },
+  publish: { drafts: SEEN, note: "Basket words", fingerprint: `${MARKS.publish}.${"5c".repeat(32)}` },
+  askApproval: { drafts: SEEN, note: "Words for the basket page." },
+  approve: { note: "", confirm: "3b".repeat(32) },
+  return: { comment: "Use carrinho instead." },
+  pin: { source: "default", release: 1 },
+  keep: { flags: REVIEWS.map(({ ref, at }) => ({ ref, at })) },
+};
+
+const savedDrafts: EntriesAnswer = { ...MARKS, drafts: DRAFTS, gone: [], sourcesWithEntries: {} };
+
+const entriesChanged = {
+  error: "Someone else changed this since you opened it. Nothing was saved.",
+  code: "ENTRIES_CHANGED",
+  ...savedDrafts,
+  layers: { "bookshop:all:pt-PT": { drafts: 2, mark: markOf([EDITED.version, ADDED_AGAIN.version]), flags: REVIEWS.length } },
+  drafts: [ADDED_AGAIN],
+  requestId: "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+};
+
+const LINES = [
+  { list: "preferredTranslations" as const, source: "basket", entry: "cesto" },
+  { list: "preferredTranslations" as const, source: "basket", entry: "carrinho" },
+  { list: "preferredTranslations" as const, source: "gift card", entry: "cartão-presente" },
+];
+const preview: DraftsPreview = {
+  publish: { drafts: SEEN, removes: null, fingerprint: sent.publish.fingerprint },
+  request: null,
+  discarded: [],
+  titles: ["basket", "gift card"],
+  conflicts: [],
+  sources: BOOKSHOP.sources.map(({ id, name }) => ({
+    project: BOOKSHOP.id,
+    source: id,
+    name: `${BOOKSHOP.name} · ${name}`,
+    diffs: [{ locale: PT.locale, removed: [0], added: [1, 2] }],
+    deleted: false,
+    settings: false,
+    release: { number: 3, locales: [PT.locale], dropped: [] },
+  })),
+  lines: LINES,
+  unchanged: [],
+};
+
 const request: OpenedRequest = { ...REQUEST, changes: [{ ...ASKED, kind: "New term", title: "basket" }] };
 
 export const EXAMPLES = {
@@ -263,4 +321,15 @@ export const EXAMPLES = {
   draftList,
   draft,
   request,
+  sent,
+  savedDrafts,
+  entriesChanged,
+  headlines: {
+    headlines: [
+      { ...SEEN[0], kind: "Edited term", title: "basket", by: NOOR, at: DRAFTED_AT },
+      { ...SEEN[1], kind: "New term", title: "gift card", by: NOOR, at: DRAFTED_AT },
+    ],
+  },
+  preview,
+  imported: { ...overview, imported: 1, conflicts: [], theirs: [] },
 };

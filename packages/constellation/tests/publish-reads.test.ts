@@ -1138,7 +1138,7 @@ describe("cases the random workspaces rarely reach, against the same calculation
     const fingerprint = await fingerprintOf(app, drafts);
     log.length = 0;
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts, fingerprint }) };
-    expect((await app.fetch(new Request("https://constellation.test/api/publish?answer=overview", init))).status).toBe(200);
+    expect((await app.fetch(new Request("https://constellation.test/api/publish", init))).status).toBe(200);
     const steps = log.filter((line, i, all) => line !== all[i - 1]);
     // The shared entries are read once, then each project's in turn, and its two files come before the next read.
     expect(steps).toEqual(["read shared", ...["2024", "a", "a-b", "a_b"].flatMap((id) => [`read ${id}`, `write ${id}`])]);

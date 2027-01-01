@@ -152,25 +152,35 @@ describe("the workspace document", () => {
     expect(await problemsOf(sent, Response.json({}))).toEqual([expect.stringContaining("a name the document refuses")]);
   });
 
-  it("has an example of every answer that works, which fits its schema", async () => {
+  it("has an example of every body and of every answer that works, which fits its schema", async () => {
     type Content = Record<string, { example?: unknown; schema: object } | undefined>;
-    type Operation = { responses: Record<string, { content: Content; headers: object }> };
-    const paths = workspace.paths as unknown as Record<string, { get: Operation }>;
-    expect(Object.keys(paths).length).toBeGreaterThan(0);
-    for (const [path, { get }] of Object.entries(paths)) {
-      const content = get.responses["200"]?.content;
+    type Operation = { requestBody?: { content: Content }; responses: Record<string, { content: Content; headers: object }> };
+    const operations = Object.entries(workspace.paths as unknown as Record<string, Record<string, Operation>>).flatMap(([path, methods]) =>
+      Object.entries(methods).map(([method, operation]) => ({ path, method, operation })),
+    );
+    expect(operations.length).toBeGreaterThan(20);
+    for (const { path, method, operation } of operations) {
+      const name = `${method} ${path}`;
+      const content = operation.responses["200"]?.content;
       const file = content?.["*/*"];
       if (file) {
-        expect(new Ajv2020({ strict: false }).validate(file.schema, file.example), path).toBe(true);
+        expect(new Ajv2020({ strict: false }).validate(file.schema, file.example), name).toBe(true);
         continue;
       }
       const example = content?.["application/json"]?.example;
-      expect(example, path).toBeDefined();
-      const sent = new Request(`https://constellation.test${path.replace("{ref}", "term:t2").replace(/\{\w+\}/g, "x")}`);
-      const answer = Response.json(example, { headers: { "x-request-id": "any" } });
-      expect(await problemsOf(sent, answer), path).toEqual([]);
-      // Or a path the checker doesn't match would pass whatever it answered.
-      expect(await problemsOf(sent, Response.json({}, { headers: { "x-request-id": "any" } })), path).not.toEqual([]);
+      expect(example, name).toBeDefined();
+      const body = operation.requestBody?.content["application/json"]?.example;
+      expect(body !== undefined, name).toBe(method === "post");
+      const url = `https://constellation.test${path.replace("{ref}", "term:t2").replace(/\{\w+\}/g, "x")}`;
+      const problems = (sent: unknown, answer: unknown) =>
+        problemsOf(
+          new Request(url, { method, ...(sent === undefined ? {} : { body: JSON.stringify(sent) }) }),
+          Response.json(answer, { headers: { "x-request-id": "any" } }),
+        );
+      expect(await problems(body, example), name).toEqual([]);
+      // Or a path the checker doesn't match would pass whatever was sent or answered.
+      expect(await problems(body, {}), name).not.toEqual([]);
+      if (body !== undefined && !path.endsWith("/withdraw")) expect(await problems([], example), name).not.toEqual([]);
     }
   });
 });

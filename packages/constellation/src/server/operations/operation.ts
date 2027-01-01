@@ -13,6 +13,9 @@ export interface MachineCaller {
   credential: Credential;
 }
 
+/** What ends an approval request. */
+export type Settlement = "approve" | "return" | "withdraw";
+
 /** What handlers use of the app. Code that is still in handler.ts comes in as a function. */
 export interface Services {
   db: SqlDatabase;
@@ -39,6 +42,19 @@ export interface Services {
   overview(me: Person): Promise<Response>;
   /** The download `GET /api/export` answers, for what `query` asks. */
   exportGlossary(query: URLSearchParams): Promise<Response>;
+  // What people save. Each checks the fields of the body it gets, and what `me` may do. All but `saveDrafts` and `preview` answer
+  // what `GET /api/overview` answers `me`.
+  importEntries(me: Person, body: Record<string, unknown>): Promise<Response>;
+  keepFlagged(me: Person, body: Record<string, unknown>): Promise<Response>;
+  /** Answers only the entries it was sent. */
+  saveDrafts(me: Person, body: Record<string, unknown>): Promise<Response>;
+  discardDrafts(me: Person, body: Record<string, unknown>): Promise<Response>;
+  /** What a publish, an approval or a change to a project would do. It stores nothing. */
+  preview(me: Person, body: Record<string, unknown>): Promise<Response>;
+  publish(me: Person, body: Record<string, unknown>): Promise<Response>;
+  pinRelease(me: Person, project: string, body: Record<string, unknown>): Promise<Response>;
+  askApproval(me: Person, body: Record<string, unknown>): Promise<Response>;
+  settleRequest(me: Person, id: string, action: Settlement, body: Record<string, unknown>): Promise<Response>;
 }
 
 /** The names between braces in a path. Each is a whole part of it, from one slash to the next. */
@@ -166,20 +182,48 @@ export const errorSchema = z.object({ error: z.string().describe("What went wron
 
 export const errorAnswer = (description: string): Answer => ({ description, schema: errorSchema });
 
+/** The body of a refusal with one of `codes`. */
+export const refusalSchema = (codes: readonly RefusalCode[]) => {
+  const meanings = Object.fromEntries(codes.map((code) => [code, REFUSALS[code][1]])) as Record<RefusalCode, string>;
+  return z.object({ error: errorSchema.shape.error, code: openCodes(codes, meanings), requestId });
+};
+
+/** A code an operation refuses with, and its status where that isn't the usual one. */
+export type Refused = RefusalCode | readonly [status: number, code: RefusalCode];
+
 /** The answers of an operation that refuses with `codes`, by status. */
-export function refusals(...codes: RefusalCode[]): Record<number, Answer> {
-  const byStatus = Map.groupBy(codes, (code) => REFUSALS[code][0]);
+export function refusals(...codes: Refused[]): Record<number, Answer> {
+  const withStatus = codes.map((code) => (typeof code === "string" ? ([REFUSALS[code][0], code] as const) : code));
+  const byStatus = Map.groupBy(withStatus, ([status]) => status);
   return Object.fromEntries(
-    [...byStatus].map(([status, codes]): [number, Answer] => {
-      const meanings = Object.fromEntries(codes.map((code) => [code, REFUSALS[code][1]]));
+    [...byStatus].map(([status, refused]): [number, Answer] => {
+      const codes = refused.map(([, code]) => code);
       return [
         status,
         {
-          description: Object.values(meanings).join(" Or: "),
-          schema: z.object({ error: errorSchema.shape.error, code: openCodes(codes, meanings as Record<RefusalCode, string>), requestId }),
+          description: codes.map((code) => REFUSALS[code][1]).join(" Or: "),
+          schema: refusalSchema(codes),
           ...(status === REFUSALS.PUBLISHING_NOW[0] ? { headers: ["Retry-After"] } : {}),
         },
       ];
     }),
   );
 }
+
+/** What every operation of a person that takes a body refuses with. A full database can also stop one that only reads. */
+export const BODY_REFUSALS = [
+  "INVALID_REQUEST",
+  "SIGN_IN_REQUIRED",
+  "REQUEST_TOO_LARGE",
+  "UNSUPPORTED_MEDIA_TYPE",
+  "STORAGE_FULL",
+] as const satisfies RefusalCode[];
+
+/** The 500 of an operation that stores something. */
+export const SAVE_BROKE = errorAnswer(
+  "Something went wrong, before or after it was saved. Load what it changes again before you send it again.",
+);
+
+/** What saving drafts, and publishing them, refuse when an entry's layer isn't there or can't hold it. */
+export const entryRefusals = (status: 400 | 409): Refused[] =>
+  (["PROJECT_NOT_FOUND", "SOURCE_NOT_FOUND", "LOCALE_NOT_USED", "ID_RETIRED", "STATE_ALREADY_SET"] as const).map((code) => [status, code]);

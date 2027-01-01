@@ -7,7 +7,7 @@ const ADMIN = "inger@example.com";
 
 async function post<T>(app: Constellation, path: string, body: unknown): Promise<T> {
   const response = await app.fetch(
-    new Request(`http://localhost${path}?answer=overview`, {
+    new Request(`http://localhost${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),

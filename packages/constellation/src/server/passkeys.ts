@@ -21,6 +21,7 @@ import { json, newToken, sha256 } from "./http.js";
 import { type Asked, type AskedByPerson, type Route, defineRoute } from "./operations/operation.js";
 import { HttpError, object, string } from "./parse.js";
 import type { Identity } from "./ports.js";
+import { refusal } from "./refusals.js";
 import type { SqlDatabase, SqlStatement, SqlValue } from "./sql.js";
 import { insertEvent } from "./store.js";
 
@@ -96,7 +97,7 @@ export interface AuthDeps {
   admins: Set<string>;
   event(me: Person, type: ActivityEvent["type"], title: string): SqlStatement;
   /** Runs a write and answers as every write does, with the overview. */
-  written(asked: AskedByPerson, write: () => Promise<Record<string, unknown>>): Promise<Response>;
+  written(me: Person, write: () => Promise<Record<string, unknown>>): Promise<Response>;
   commit(statements: SqlStatement[]): Promise<void>;
 }
 
@@ -401,7 +402,7 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
 
   async function makeLink({ me, body }: AskedByPerson): Promise<Response> {
     const email = emailOf(body.email);
-    if (email !== me.email && !admins.has(me.email)) throw new HttpError(403, "Only admins can make sign-in links for other people");
+    if (email !== me.email && !admins.has(me.email)) throw refusal("ADMINS_ONLY", "Only admins can make sign-in links for other people");
     const token = newToken();
     const now = Date.now();
     await db.batch([
@@ -423,7 +424,7 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
   }
 
   async function removeAccess({ me, body }: AskedByPerson): Promise<Record<string, unknown>> {
-    if (!admins.has(me.email)) throw new HttpError(403, "Only admins can remove access");
+    if (!admins.has(me.email)) throw refusal("ADMINS_ONLY", "Only admins can remove access");
     const email = emailOf(body.email);
     if (email === me.email) throw new HttpError(400, "You can't remove your own access");
     // Only while the remover still has a passkey: two admins removing each other at once must not empty the table,
@@ -489,7 +490,7 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
       params: {},
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => removeAccess(asked)),
+      handle: (asked) => written(asked.me, () => removeAccess(asked)),
     }),
   ];
 }

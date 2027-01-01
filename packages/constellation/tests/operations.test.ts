@@ -340,30 +340,33 @@ describe("route definitions", () => {
       expect([(await send("translate", "account", "{}")).status, handed]).toEqual([500, []]);
     });
 
-    it.each(["none", "person", "serviceAccount"] as const)("hold it to their own limit, with a code when they ask: %s", async (signIn) => {
-      const limited = { schema: z.object({}), maxBytes: () => 10 };
-      for (const tooHigh of [MAX_BODY_BYTES * 2, Number.NaN]) {
-        const { send, handed } = await posts(signIn, { body: { ...limited, maxBytes: () => tooHigh } });
-        expect((await send("translate", LET_IN[signIn], "{}".padEnd(MAX_BODY_BYTES + 1))).status).toBe(413);
-        expect(handed).toEqual([]);
-      }
-      const large = `{"a":"${"x".repeat(10)}"}`;
-      const plain = await posts(signIn, { body: limited });
-      const coded = await posts(signIn, { body: { ...limited, coded: true } });
-      const said = async ({ send }: typeof plain, body: string) => {
-        const answer = await send("translate", LET_IN[signIn], body);
-        return [answer.status, answer.body.code];
-      };
-      expect([await said(plain, large), await said(plain, "{")]).toEqual([
-        [413, undefined],
-        [400, undefined],
-      ]);
-      expect([await said(coded, large), await said(coded, "{")]).toEqual([
-        [413, "REQUEST_TOO_LARGE"],
-        [400, "INVALID_REQUEST"],
-      ]);
-      expect([...plain.handed, ...coded.handed]).toEqual([]);
-    });
+    it.each(["none", "person", "serviceAccount"] as const)(
+      "hold it to their own limit, with a code when they ask or someone is signed in: %s",
+      async (signIn) => {
+        const limited = { schema: z.object({}), maxBytes: () => 10 };
+        for (const tooHigh of [MAX_BODY_BYTES * 2, Number.NaN]) {
+          const { send, handed } = await posts(signIn, { body: { ...limited, maxBytes: () => tooHigh } });
+          expect((await send("translate", LET_IN[signIn], "{}".padEnd(MAX_BODY_BYTES + 1))).status).toBe(413);
+          expect(handed).toEqual([]);
+        }
+        const large = `{"a":"${"x".repeat(10)}"}`;
+        const plain = await posts(signIn, { body: limited });
+        const coded = await posts(signIn, { body: { ...limited, coded: true } });
+        const said = async ({ send }: typeof plain, body: string) => {
+          const answer = await send("translate", LET_IN[signIn], body);
+          return [answer.status, answer.body.code];
+        };
+        const codes = [
+          [413, "REQUEST_TOO_LARGE"],
+          [400, "INVALID_REQUEST"],
+        ];
+        expect([await said(plain, large), await said(plain, "{")]).toEqual(
+          signIn === "none" ? codes.map(([status]) => [status, undefined]) : codes,
+        );
+        expect([await said(coded, large), await said(coded, "{")]).toEqual(codes);
+        expect([...plain.handed, ...coded.handed]).toEqual([]);
+      },
+    );
 
     it("are refused after sign-in and before the body is read where the installation doesn't offer them", async () => {
       const refuse = () => Promise.reject(new Error("not here"));
@@ -390,10 +393,22 @@ describe("what operations say they answer", () => {
       "getGlossary: GET /api/glossary",
       "getSameText: GET /api/glossary/same",
       "exportGlossary: GET /api/export",
+      "importEntries: POST /api/import",
+      "keepFlagged: POST /api/reviews/keep",
       "getRuleOverrides: GET /api/rules/{rule}/overrides",
       "getDraftList: GET /api/drafts",
       "getDraft: GET /api/drafts/{ref}",
+      "saveDrafts: POST /api/drafts",
+      "discardDrafts: POST /api/drafts/discard",
+      "getDraftHeadlines: POST /api/drafts/headlines",
+      "preview: POST /api/preview",
+      "publish: POST /api/publish",
+      "pinRelease: POST /api/projects/{project}/pin",
       "getRequest: GET /api/requests/{id}",
+      "askApproval: POST /api/requests",
+      "approveRequest: POST /api/requests/{id}/approve",
+      "returnRequest: POST /api/requests/{id}/return",
+      "withdrawRequest: POST /api/requests/{id}/withdraw",
     ]);
     // Whether the two requests join the public document is still to be decided. One that does leaves this list.
     expect(defined("undocumented")).toEqual([

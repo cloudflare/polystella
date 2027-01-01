@@ -41,7 +41,7 @@ export const NOT_FOUND = fail(404, "Not found");
 export const SIGN_IN = fail(401, "Sign in to use Constellation", "SIGN_IN_REQUIRED");
 export const NO_KEY = fail(401, "Send a service account key as a Bearer token");
 export const BROKE: Cell = { ...fail(500, "Something went wrong"), log: "error" };
-export const OLD_PAGE = fail(400, "This page is from before an update. Reload it, then try again.");
+export const NO_DRAFTS = fail(400, "drafts must list the ref and version of each draft you saw", "INVALID_REQUEST");
 
 export function line(cell: Cell, route: string, { writes = [], account = false }: { writes?: string[]; account?: boolean } = {}): string {
   const all = [...new Set([...writes, ...(cell.writes ?? [])])].sort();
@@ -244,11 +244,11 @@ export function harness(host: RouteHost) {
     ];
     const saved = await must(on, "/api/drafts", { items: items.map((after) => ({ after, base: null })) });
     const preview = await must(on, "/api/preview", { drafts: saved.drafts });
-    await must(on, "/api/publish?answer=overview", preview.publish);
+    await must(on, "/api/publish", preview.publish);
     const grants = [{ project: "bookshop", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft", "translate"] }];
     const account = await must(on, "/api/service-accounts", { name: "Build", grants, key: { name: "CI" } });
     accountId = String(account.id);
-    await must(on, `/api/service-accounts/${accountId}/identities?answer=overview`, { name: "Deploy", subject: SUBJECT });
+    await must(on, `/api/service-accounts/${accountId}/identities`, { name: "Deploy", subject: SUBJECT });
     await must(on, "/api/drafts", { items: [{ after: { kind: "dnt", value: { id: "d2", scope: global, term: "Draft" } }, base: null }] });
     return { accountId, key: (account.key as { secret: string }).secret };
   }

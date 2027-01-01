@@ -72,8 +72,7 @@ import {
   translatorLimits,
 } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
-import { HEADLINES_AT_ONCE } from "../labels.js";
-import { findRequest, headlines } from "./drafts.js";
+import { findRequest } from "./drafts.js";
 import { MAX_BODY_BYTES, json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
@@ -98,16 +97,16 @@ import { OPERATIONS } from "./operations/index.js";
 import {
   type Arrived,
   type AskedByAccount,
-  type AskedByPerson,
   type MachineCaller,
   type Route,
   type Services,
+  type Settlement,
   defineRoute,
 } from "./operations/operation.js";
 import { atOnePublish, marksOf, missingLayer, overviewEntries, sourcesWithEntries, workspaceSummary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
-import { refusal } from "./refusals.js";
+import { type RefusalCode, refusal, refusalAt } from "./refusals.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, errorDetail } from "./request-log.js";
 import { TRANSLATION_STATUS } from "./operations/translate.js";
@@ -119,6 +118,7 @@ import {
   type Draft,
   MAX_DRAFT_BYTES,
   NO_DRAFT_ROOM,
+  lostToPublish,
   type PlacedDraft,
   type SeenDraft,
   type StoredRelease,
@@ -218,8 +218,8 @@ export interface ConstellationOptions {
 }
 
 /**
- * What GET /api/overview answers, and a write route with `?answer=overview`. `workspace` holds only the projects and inflection
- * rules, as published, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ * What GET /api/overview answers, and most saves. `workspace` holds only the projects and inflection rules, as published, and
+ * `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
  */
 export interface ConstellationOverview extends Marks {
   me: Person & { admin: boolean };
@@ -279,12 +279,12 @@ const canPin = (me: Person, { project, source }: { project: string; source: stri
 
 const now = (): string => new Date().toISOString();
 
-const OLD_PAGE = "This page is from before an update. Reload it, then try again.";
+/** What a refusal without a code gets, by its status. */
+const PLAIN_REFUSALS: Record<number, RefusalCode> = { 400: "INVALID_REQUEST", 413: "REQUEST_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE" };
 
 /** The drafts a publish, request or discard names, each with the version on the sender's screen. */
 function seenDrafts(body: Record<string, unknown>): SeenDraft[] {
-  // A tab from before versions sends only `refs`, which can't say what its user saw.
-  if (!Array.isArray(body.drafts)) throw new HttpError(400, OLD_PAGE);
+  if (!Array.isArray(body.drafts)) throw new HttpError(400, "drafts must list the ref and version of each draft you saw");
   const drafts: unknown[] = body.drafts;
   return drafts.map((value, i) => {
     const draft = object(value, `drafts[${i}]`);
@@ -311,7 +311,7 @@ const UNSEEN_DRAFTS =
 /** A save that would replace text its sender never saw. `now` is what those entries say. */
 class Conflict extends HttpError {
   constructor(readonly now: EntriesNow) {
-    super(409, "Someone else changed this since you opened it. Nothing was saved.");
+    super(409, "Someone else changed this since you opened it. Nothing was saved.", "ENTRIES_CHANGED" satisfies RefusalCode);
   }
 }
 
@@ -322,15 +322,19 @@ const UPLOADS_AT_ONCE = 6;
 
 /** A write that failed because something it had read changed meanwhile. */
 class Raced extends HttpError {
-  constructor(message: string) {
-    super(409, message);
+  constructor(code: RefusalCode, message: string) {
+    super(409, message, code);
   }
 }
 
 /** Nothing was published, because someone else published after the preview. The code tells it from drafts that changed. */
 class PublishedSince extends HttpError {
   constructor() {
-    super(409, "Someone else published since you opened this. Check what it does now, then try again.", "PUBLISHED_SINCE");
+    super(
+      409,
+      "Someone else published since you opened this. Check what it does now, then try again.",
+      "PUBLISHED_SINCE" satisfies RefusalCode,
+    );
   }
 }
 
@@ -342,7 +346,7 @@ async function retryRaced<T>(attempt: () => Promise<T>): Promise<T> {
       return await attempt();
     } catch (error) {
       if (!(error instanceof Raced)) throw error;
-      if (left === 0) throw new HttpError(409, KEEPS_CHANGING);
+      if (left === 0) throw refusal("CHANGED_MEANWHILE", KEEPS_CHANGING);
     }
   }
 }
@@ -350,22 +354,34 @@ async function retryRaced<T>(attempt: () => Promise<T>): Promise<T> {
 const NO_ROOM_TO_RETURN =
   "This request stays pending. The changes would go back to the drafts, and there is no room for them. Publish or discard drafts first.";
 
+const ALREADY_REVOKED = "This is already revoked";
+
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion }: ModelPrice): string =>
   `$${inputPerMillion} in, ${cachedInputPerMillion === undefined ? "" : `$${cachedInputPerMillion} cached in, `}$${outputPerMillion} out per million tokens`;
 
+/** Why an entry can't be saved or published. The status depends on which of the two someone tries. */
+interface Problem {
+  code: RefusalCode;
+  message: string;
+}
+
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
-function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): string | null {
+function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): Problem | null {
   if (scope.project === SHARED) return null;
   const project = ws.projects[scope.project];
-  if (!project) return `There's no project ${scope.project}`;
+  if (!project) return { code: "PROJECT_NOT_FOUND", message: `There's no project ${scope.project}` };
   const source = project.sources.find((s) => s.id === scope.source);
-  if (scope.source !== ALL_SOURCES && !source) return `${project.name} has no source ${scope.source}`;
+  if (scope.source !== ALL_SOURCES && !source)
+    return { code: "SOURCE_NOT_FOUND", message: `${project.name} has no source ${scope.source}` };
   // So a removed locale starts empty when it's added back.
   const used = source ? sourceLocales(project, source.id) : project.locales;
   if (scope.locale !== ALL_LOCALES && !used.includes(scope.locale)) {
-    return `${source ? `${project.name} · ${source.name}` : project.name} doesn't use ${scope.locale}`;
+    return {
+      code: "LOCALE_NOT_USED",
+      message: `${source ? `${project.name} · ${source.name}` : project.name} doesn't use ${scope.locale}`,
+    };
   }
   return null;
 }
@@ -375,10 +391,11 @@ const duplicateMarker = (ws: Workspace, marker: Marker): boolean =>
   ws.markers.some((m) => m.id !== marker.id && m.list === marker.list && sameScope(m.scope, marker.scope) && sameEntry(m, marker));
 
 /** Why a saved project reuses a deleted id: the whole project's, or one of its sources'. */
-const reusedId = (project: Project, retired: RetiredSource[]): string | null => {
-  if (isDeletedProject(project.id, retired)) return `The project id ${project.id} was deleted and can't be used again`;
+const reusedId = (project: Project, retired: RetiredSource[]): Problem | null => {
+  const code = "ID_RETIRED";
+  if (isDeletedProject(project.id, retired)) return { code, message: `The project id ${project.id} was deleted and can't be used again` };
   const reused = project.sources.find((s) => retired.some((r) => r.project === project.id && r.source === s.id));
-  return reused ? `The source id ${reused.id} was deleted from ${project.name} and can't be used again` : null;
+  return reused ? { code, message: `The source id ${reused.id} was deleted from ${project.name} and can't be used again` } : null;
 };
 
 /** Sources a publish deletes from projects that still exist. */
@@ -429,8 +446,7 @@ function seenItemsOf(body: Record<string, unknown>): (DraftItem & { base: Entity
   const sent = body.items as { base?: Entity | null }[];
   return items.map((item, i) => {
     const base = sent[i]?.base;
-    // A tab from before the update doesn't say what its user saw.
-    if (base === undefined) throw new HttpError(400, OLD_PAGE);
+    if (base === undefined) throw new HttpError(400, `items[${i}].base must be the entry you saw, or null when there was none`);
     // Only ever compared, so it needs no other check.
     return { ...item, base };
   });
@@ -614,17 +630,20 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     } catch (error) {
       const message = String(error);
       if (message.includes(SETTLED)) throw refusal("REQUEST_CLOSED", REQUEST_CLOSED);
-      if (message.includes(REVOKED)) throw new HttpError(409, "This is already revoked");
+      if (message.includes(REVOKED)) throw refusal("CREDENTIAL_REVOKED", ALREADY_REVOKED);
       if (message.includes(TOO_MANY_REQUESTS)) {
-        throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
+        throw refusal(
+          "TOO_MANY_REQUESTS",
+          "This service account has 20 requests that are pending or less than an hour old. Try again later.",
+        );
       }
       if (message.includes(NO_DRAFT_ROOM)) {
         const mb = (bytes: number) => `${Number((bytes / 1_000_000).toFixed(1))} MB`;
         const taken = mb(await draftBytes(db));
-        throw new HttpError(413, `${noRoom} All drafts together can take ${mb(MAX_DRAFT_BYTES)}, and take ${taken} now.`);
+        throw refusal("DRAFTS_FULL", `${noRoom} All drafts together can take ${mb(MAX_DRAFT_BYTES)}, and take ${taken} now.`);
       }
-      if (message.includes(DRAFTS_CHANGED)) throw new Raced(UNSEEN_DRAFTS);
-      if (message.includes("UNIQUE")) throw new Raced(raced);
+      if (message.includes(DRAFTS_CHANGED)) throw new Raced("DRAFTS_CHANGED", UNSEEN_DRAFTS);
+      if (lostToPublish(message)) throw new Raced("CHANGED_MEANWHILE", raced);
       throw error;
     }
   }
@@ -635,7 +654,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   function assertCovers(me: Person, scopes: Scope[], retired: RetiredSource[]): void {
     const uncovered = scopes.filter((s) => !canPublish(me.grants, s, retired));
     const denied = [...new Set(uncovered.map(scopeKey))];
-    if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
+    if (denied.length > 0) throw refusal("PUBLISH_NOT_ALLOWED", `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
   /**
@@ -681,7 +700,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     assertCanPublish(me, changes, retired);
     const edited = applyChanges(published, changes);
     const publishedRefs = new Set(toEntities(published).map(entityRef));
-    const problemWith = ({ ref, before, after }: Change): string | null => {
+    const problemWith = ({ ref, before, after }: Change): Problem | null => {
       if (after) return after.kind === "project" ? reusedId(after.value, retired) : missingScope(edited, after.value.scope);
       // Deleting a published entry is always fine, even one a deleted project left behind.
       // One already deleted with its source gets this clearer message rather than a conflict.
@@ -691,19 +710,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     for (const change of changes) {
       const problem = problemWith(change);
       if (problem)
-        throw new HttpError(409, `${problem}, so these changes can't be published. Discard them, or include the change that adds it.`);
+        throw refusalAt(
+          409,
+          problem.code,
+          `${problem.message}, so these changes can't be published. Discard them, or include the change that adds it.`,
+        );
     }
     if (findConflicts(published, changes).length > 0)
-      throw new HttpError(409, "Someone published over some of these changes. Review them first.");
+      throw refusal("PUBLISHED_OVER", "Someone published over some of these changes. Review them first.");
     // Drafts and requests are checked when made, but two requests (or a request and the draft) can each add one.
     if (changes.some((c) => c.after?.kind === "marker" && duplicateMarker(edited, c.after.value))) {
-      throw new HttpError(409, "Another entry already turns that entry on or off in the same layer. Reset one of them first.");
+      throw refusalAt(
+        409,
+        "STATE_ALREADY_SET",
+        "Another entry already turns that entry on or off in the same layer. Reset one of them first.",
+      );
     }
     const impact = await impactOf(published, changes, "requestId" in check ? check.requestId : undefined);
     if (impact) {
       // The removed entries, and the requests it closes: closing one is like sending it back, which needs grants for it too.
       assertCovers(me, impact.requires, retired);
-      if (impact.blocks.length > 0) throw new HttpError(409, await blockedBy(impact.blocks));
+      if (impact.blocks.length > 0) throw refusal("REMOVAL_BLOCKED", await blockedBy(impact.blocks));
     }
     const parts = await projectParts(db, changes, changed);
     // Compared with the state this publish writes over; a publish landing after this read fails on `sequence`.
@@ -712,8 +739,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         ? (await publishFingerprint(sequence, check.drafts, impact)) === check.fingerprint
         : (await digestOfParts(parts, impact)) === (check.confirmed ?? check.requested);
     if (!asSeen)
-      throw new HttpError(
-        409,
+      throw refusal(
+        "fingerprint" in check ? "PREVIEW_OUTDATED" : "REQUEST_OUTDATED",
         impact
           ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
           : "fingerprint" in check
@@ -808,8 +835,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ...(removal ? removalStatements(removal) : []),
     ]);
     await written.catch(async (error: unknown) => {
-      if ("fingerprint" in check && error instanceof Raced && (await lastPublish(db)) !== sequence) throw new PublishedSince();
-      throw error;
+      if (!("fingerprint" in check && error instanceof Raced)) throw error;
+      if ((await lastPublish(db)) !== sequence) throw new PublishedSince();
+      // Something was saved in what this removes, so the same request can't work again.
+      throw error.code === "CHANGED_MEANWHILE" ? refusal("PREVIEW_OUTDATED", error.message) : error;
     });
   }
 
@@ -832,7 +861,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const subject = after ?? before ?? pending.find((d) => d.ref === ref)?.after;
       const change: Change | null = subject ? { id: crypto.randomUUID(), ref, scope: entityScope(subject), before, after, by, at } : null;
       allow?.(ref, change);
-      if (!change) throw new HttpError(404, `Nothing to delete at ${ref}`);
+      if (!change) throw refusal("ENTRY_NOT_FOUND", `Nothing to delete at ${ref}`);
       if (before && after && scopeKey(entityScope(before)) !== scopeKey(entityScope(after))) {
         throw new HttpError(400, "An entry can't move to another layer; delete it and add it there");
       }
@@ -841,9 +870,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const view = applyChanges(published, pending);
     for (const { after } of items) {
       const problem = !after ? null : after.kind === "project" ? reusedId(after.value, retired) : missingScope(view, after.value.scope);
-      if (problem) throw new HttpError(400, problem);
+      if (problem) throw refusalAt(400, problem.code, problem.message);
       if (after?.kind === "marker" && duplicateMarker(view, after.value)) {
-        throw new HttpError(400, "This layer already turns that entry on or off. Reset it there first.");
+        throw refusal("STATE_ALREADY_SET", "This layer already turns that entry on or off. Reset it there first.");
       }
     }
     return pending;
@@ -888,6 +917,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return { ...save, pending };
     });
 
+  /** Reads the answer to a save that went through. Whatever fails is a 500 then: a code, or a 507, says that nothing was saved. */
+  async function afterSaving<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      throw new Error("This was saved, but its answer couldn't be read", { cause: error });
+    }
+  }
+
   /** What `refs` say, given what's published and the drafts on top. */
   function entriesNow<D extends Change>(refs: Iterable<string>, published: Workspace, drafts: D[]): FoundEntries<D> {
     const byRef = new Map(drafts.map((d) => [d.ref, d]));
@@ -918,9 +956,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       });
       // A deleted draft of an entry nobody published leaves nothing else that says where it was.
       const replaced = drafts.flatMap((d) => (refs.has(d.ref) ? [d.scope] : []));
-      return json(await entriesAnswer(entriesNow(refs, published, pending), [...saved, ...replaced]));
+      return json(await afterSaving(() => entriesAnswer(entriesNow(refs, published, pending), [...saved, ...replaced])));
     } catch (error) {
-      if (error instanceof Conflict) return json({ error: error.message, ...(await entriesAnswer(error.now, saved)) }, 409);
+      if (error instanceof Conflict)
+        return json({ error: error.message, code: error.code, ...(await entriesAnswer(error.now, saved)) }, error.status);
       throw error;
     }
   }
@@ -971,7 +1010,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const view = await loadView(db, [...loaded]);
       const workspace = applyChanges(view.published, view.drafts);
       const missing = missingScope(workspace, target);
-      if (missing) throw new HttpError(400, missing);
+      if (missing) throw refusalAt(400, missing.code, missing.message);
       let entities: Entity[];
       try {
         entities = format.import?.({ content, target, workspace }) ?? [];
@@ -980,7 +1019,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       }
       // Plugins are trusted code, but their output goes through the same checks as the UI's.
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
-      if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
+      if (entities.length > 5000) throw refusal("REQUEST_TOO_LARGE", "Import at most 5000 entries at a time");
       const parsed = entities.map(parseEntity);
       const named = parsed.map((e) => entityScope(e).project).filter((p) => !loaded.has(p) && workspace.projects[p]);
       if (named.length > 0) {
@@ -1008,7 +1047,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const read = new Set([...refs, ...parsed.map((e) => `project:${entityScope(e).project}`)]);
       const seen = new Map(view.drafts.map((d) => [d.ref, d.version]));
       const now = new Map(save.drafts.map((d) => [d.ref, d.version]));
-      if ([...read].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced(KEEPS_CHANGING);
+      if ([...read].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced("CHANGED_MEANWHILE", KEEPS_CHANGING);
       return { parsed, save };
     }
   }
@@ -1075,19 +1114,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       seen.map((s) => s.ref),
     );
     const versions = new Map(drafts.map((d) => [d.ref, d.version]));
-    if (seen.some((s) => versions.get(s.ref) !== s.version)) throw new HttpError(409, UNSEEN_DRAFTS);
+    if (seen.some((s) => versions.get(s.ref) !== s.version)) throw refusal("DRAFTS_CHANGED", UNSEEN_DRAFTS);
     return drafts.map(({ version: _version, ...change }) => change);
-  }
-
-  async function headlinesRoute(body: Record<string, unknown>): Promise<Response> {
-    const refs: unknown[] = Array.isArray(body.refs) ? body.refs : [];
-    if (refs.length === 0 || refs.length > HEADLINES_AT_ONCE) throw new HttpError(400, `Send between 1 and ${HEADLINES_AT_ONCE} refs`);
-    return json({
-      headlines: await headlines(
-        db,
-        refs.map((ref, i) => string(ref, `refs[${i}]`, 300)),
-      ),
-    });
   }
 
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
@@ -1099,24 +1127,41 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return { project: id(pin.project, `movePins[${i}].project`), source: id(pin.source, `movePins[${i}].source`) };
     });
     const denied = sources.filter((s) => !canPin(me, s, retired));
-    if (denied.length > 0) throw new HttpError(403, `You can't move the pin of ${[...new Set(denied.map(pinKey))].join(", ")}`);
+    if (denied.length > 0) throw refusal("PIN_NOT_ALLOWED", `You can't move the pin of ${[...new Set(denied.map(pinKey))].join(", ")}`);
     return new Set(sources.map(pinKey));
   }
 
+  /**
+   * Runs a publish that `inputs` were read for. When someone else settled or changed those meanwhile, a conflict it finds
+   * comes from that, so it gets the code `inputs` is refused with now. Without an answer to that, the conflict stands as found.
+   */
+  async function publishing(publish: Promise<void>, inputs: () => Promise<unknown>): Promise<void> {
+    await publish.catch(async (error: unknown) => {
+      if (!(error instanceof HttpError) || error.status !== 409 || error instanceof Raced || error instanceof PublishedSince) throw error;
+      await inputs().catch((gone: unknown) => {
+        throw gone instanceof HttpError && gone.code ? new HttpError(error.status, error.message, gone.code) : error;
+      });
+      throw error;
+    });
+  }
+
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
-    // A tab from before previews has none, and can't say what its user saw.
-    if (body.fingerprint === undefined) throw new HttpError(400, OLD_PAGE);
+    if (body.fingerprint === undefined) throw new HttpError(400, "fingerprint must be the one of a preview of these drafts");
     const seen = seenDrafts(body);
     const changes = await pickDrafts(seen);
     const note = noteOf(body);
     const fingerprint = string(body.fingerprint, "fingerprint", 100);
-    await publish(
-      me,
-      changes,
-      note,
-      await movePinsOf(me, body),
-      (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
-      { fingerprint, drafts: seen },
+    const movePins = await movePinsOf(me, body);
+    await publishing(
+      publish(
+        me,
+        changes,
+        note,
+        movePins,
+        (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
+        { fingerprint, drafts: seen },
+      ),
+      () => pickDrafts(seen),
     );
     return NOTHING_ELSE;
   }
@@ -1145,7 +1190,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function submitRequest(by: Actor, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify([changes, summarizeChanges(changes)])).length > 1_900_000) {
-      throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
+      throw refusal("REQUEST_TOO_LARGE", "These changes are too big for one request. Split them into smaller requests.");
     }
     const changed = await loadChanged(db, changes);
     const impact = await impactOf(workspaceOf(changed), changes);
@@ -1191,7 +1236,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
       // Missing entries and layers outside the grants get the same answer.
       if (!change || !changeScopes(change).every((s) => accountCan(account, "glossary:draft", s, retired))) {
-        throw new HttpError(403, `This service account can't draft ${ref}`);
+        throw refusal("DRAFT_NOT_ALLOWED", `This service account can't draft ${ref}`);
       }
     });
     if (changes.length === 0) throw new HttpError(400, "Nothing to request: every item matches what's published");
@@ -1205,7 +1250,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const actor = actorOf(caller);
     const request = await loadRequest(db, requestId);
     // Someone else's request and a missing one look the same.
-    if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
+    if (request?.by !== actor.email) throw refusal("REQUEST_NOT_FOUND", "This service account has no such request");
     if (request.status !== "pending") throw refusal("REQUEST_CLOSED", REQUEST_CLOSED);
     await commit([
       saveRequest({ ...request, status: "withdrawn", settledBy: actor.email, settledAt: now(), comment: "" }),
@@ -1235,14 +1280,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return request;
   }
 
-  async function settle(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<void> {
+  async function settle(me: Person, requestId: string, action: Settlement, body: Record<string, unknown>): Promise<void> {
     const request = await pendingRequest(requestId);
     const requester = await nameOf(request.by);
     const settled = (status: ApprovalRequest["status"], comment = ""): SqlStatement =>
       saveRequest({ ...request, status, settledBy: me.email, settledAt: now(), comment });
 
     if (action === "withdraw") {
-      if (request.by !== me.email) throw new HttpError(403, "Only the person who asked can withdraw a request");
+      if (request.by !== me.email) throw refusal("NOT_YOUR_REQUEST", "Only the person who asked can withdraw a request");
       await commit(
         [settled("withdrawn"), ...(await returnToDraft(request)), event(me, "request", `${me.name} withdrew a request`, "", request.id)],
         undefined,
@@ -1280,28 +1325,32 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // Not held to the drafts' limit: publishing always works, and only drafts already there are rewritten.
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });
-    await publish(
-      me,
-      request.changes,
-      note,
-      await movePinsOf(me, body),
-      (names) => [
-        settled("approved"),
-        draftsAsRead(refs, drafts),
-        ...rebased,
-        event(
-          me,
-          "publish",
-          `${me.name} approved and published ${names}`,
-          [`Requested by ${requester}`, note].filter(Boolean).join(" · "),
-          request.id,
-        ),
-      ],
-      { requested: request.preview, confirmed, requestId: request.id },
+    const movePins = await movePinsOf(me, body);
+    await publishing(
+      publish(
+        me,
+        request.changes,
+        note,
+        movePins,
+        (names) => [
+          settled("approved"),
+          draftsAsRead(refs, drafts),
+          ...rebased,
+          event(
+            me,
+            "publish",
+            `${me.name} approved and published ${names}`,
+            [`Requested by ${requester}`, note].filter(Boolean).join(" · "),
+            request.id,
+          ),
+        ],
+        { requested: request.preview, confirmed, requestId: request.id },
+      ),
+      () => pendingRequest(requestId),
     );
   }
 
-  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Extra> {
+  async function settleRoute(me: Person, requestId: string, action: Settlement, body: Record<string, unknown>): Promise<Extra> {
     await retryRaced(() => settle(me, requestId, action, body));
     return NOTHING_ELSE;
   }
@@ -1323,11 +1372,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const entities = new Map(entries.map((e) => [e.ref, e.entity]));
     const kept = [...byRef].map(([ref, at]) => {
       const entity = entities.get(ref);
-      if (!entity) throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
+      if (!entity) throw refusal("REVIEW_FLAG_CHANGED", "This review changed since you looked. Reload and check it again.");
       return { ref, at, scope: entityScope(entity) };
     });
     const denied = [...new Set(kept.filter((k) => !canPublish(me.grants, k.scope, retired)).map((k) => scopeKey(k.scope)))];
-    if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}, so you can't keep these entries.`);
+    if (denied.length > 0)
+      throw refusal("PUBLISH_NOT_ALLOWED", `You can't publish to ${denied.join(", ")}, so you can't keep these entries.`);
     await commit([
       ...kept.map((k) => ({ sql: "DELETE FROM reviews WHERE ref = ? AND at = ?", params: [k.ref, k.at] })),
       event(me, "publish", `${me.name} kept ${kept.length === 1 ? "1 entry" : `${kept.length} entries`} after a parent change`),
@@ -1339,10 +1389,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const retired = await loadRetiredSources(db);
     const source = id(body.source, "source");
     if (!canPin(me, { project, source }, retired))
-      throw new HttpError(403, `You can't change how ${pinKey({ project, source })} is delivered`);
+      throw refusal("PIN_NOT_ALLOWED", `You can't change how ${pinKey({ project, source })} is delivered`);
     const config = await loadProject(db, project);
-    if (!config) throw new HttpError(404, `No project called ${project}`);
-    if (!config.sources.some((x) => x.id === source)) throw new HttpError(404, `${config.name} has no source ${source}`);
+    if (!config) throw refusal("PROJECT_NOT_FOUND", `No project called ${project}`);
+    if (!config.sources.some((x) => x.id === source)) throw refusal("SOURCE_NOT_FOUND", `${config.name} has no source ${source}`);
     const label = sourceLabel(config, source);
     const pin = body.release === null ? null : body.release;
     if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, { project, source })).some((r) => r.number === pin))) {
@@ -1363,7 +1413,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function peopleRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
-    if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage people");
+    if (!admins.has(me.email)) throw refusal("ADMINS_ONLY", "Only admins can manage people");
     if (!Array.isArray(body.grants)) throw new HttpError(400, "grants must be a list");
     const grants: unknown[] = body.grants;
     const person: Person = {
@@ -1390,7 +1440,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const published = { projects };
     const name = layerName(published, target);
     if (!canPublish(me.grants, target, retired))
-      throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
+      throw refusal("PUBLISH_NOT_ALLOWED", `You can't change model settings for ${name}: that needs publish rights on it`);
     const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
     // A stored row stays resettable where nobody can save it, a shared locale no project lists say.
     const missing =
@@ -1399,16 +1449,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         : (missingScope(published, target) ??
           (liveLayer(published, target)
             ? null
-            : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`));
-    if (missing) throw new HttpError(400, missing);
+            : ({
+                code: "LOCALE_NOT_USED",
+                message: `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`,
+              } satisfies Problem)));
+    if (missing) throw refusalAt(400, missing.code, missing.message);
     if ((current?.revision ?? 0) !== revision)
-      throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
+      throw refusal(
+        "MODEL_SETTINGS_CHANGED",
+        `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`,
+      );
     if (!settings && !current) return NOTHING_ELSE;
     const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
     if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
     if (edit.breaks.length > 0) {
       const messages = shownBreaks(edit.breaks).map((b) => describeBreak(catalog, published, b, target));
-      return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, breaks: edit.breaks }, 409);
+      const code: RefusalCode = "MODEL_SETTINGS_BREAK";
+      return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, code, breaks: edit.breaks }, 409);
     }
     const before = current ? modelSettingsSummary(catalog, current.settings) : "";
     const after = settings ? modelSettingsSummary(catalog, settings) : "";
@@ -1427,9 +1484,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     } catch (error) {
       const message = String(error);
       // Only the change counter's guards: a duplicate number, or a NULL publish when another publish landed.
-      if (message.includes("model_setting_changes.number") || message.includes("model_setting_changes.publish"))
-        throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
-      throw error;
+      if (
+        !/(UNIQUE constraint failed: model_setting_changes\.number|NOT NULL constraint failed: model_setting_changes\.publish)/.test(
+          message,
+        )
+      )
+        throw error;
+      // The same request can't work again when this layer itself changed. Unknown when that can't be read.
+      const latest = await loadModelSettings(db).catch(() => null);
+      const moved = latest && (latest.find((r) => scopeKey(r.scope) === scopeKey(target))?.revision ?? 0) !== revision;
+      throw refusal(
+        moved ? "MODEL_SETTINGS_CHANGED" : "CHANGED_MEANWHILE",
+        "Someone changed model settings or published at the same time. Reload and try again.",
+      );
     }
     return NOTHING_ELSE;
   }
@@ -1439,7 +1506,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!catalog || !prices) throw new HttpError(400, "This installation has no models configured");
     // Only projects and their sources can be retired, never the shared layers.
     if (!canPublish(me.grants, { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES }, []))
-      throw new HttpError(403, "You can't change model prices: that needs publish rights on Shared · all locales");
+      throw refusal("PUBLISH_NOT_ALLOWED", "You can't change model prices: that needs publish rights on Shared · all locales");
     return { catalog, prices };
   }
 
@@ -1476,11 +1543,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if ("failed" in result) return json(result);
     const { waitSeconds, updated } = result;
     const why = updated ? "Prices were just updated." : "Prices are being read, or a source just failed.";
-    return json({ error: `${why} Try again in ${plural(waitSeconds, "second")}.` }, 429, { "retry-after": String(waitSeconds) });
+    throw refusal("PRICES_REFRESH_TOO_SOON", `${why} Try again in ${plural(waitSeconds, "second")}.`, waitSeconds);
   }
 
   function assertAdmin(me: Person): void {
-    if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
+    if (!admins.has(me.email)) throw refusal("ADMINS_ONLY", "Only admins can manage service accounts");
   }
 
   /** A new key for `account`, with the statements that store its hash and record it. The key itself is shown once. */
@@ -1522,7 +1589,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function updateAccountRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Extra> {
     assertAdmin(me);
     const before = await loadServiceAccount(db, { id: accountId });
-    if (!before) throw new HttpError(404, "No such service account");
+    if (!before) throw refusal("SERVICE_ACCOUNT_NOT_FOUND", "No such service account");
     if (typeof body.disabled !== "boolean") throw new HttpError(400, "disabled must be true or false");
     const after: ServiceAccount = { ...before, ...accountFields(body), disabled: body.disabled };
     const verb = after.disabled === before.disabled ? "updated" : after.disabled ? "disabled" : "enabled";
@@ -1533,7 +1600,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function adminAccount(me: Person, accountId: string): Promise<ServiceAccount> {
     assertAdmin(me);
     const account = await loadServiceAccount(db, { id: accountId });
-    if (!account) throw new HttpError(404, "No such service account");
+    if (!account) throw refusal("SERVICE_ACCOUNT_NOT_FOUND", "No such service account");
     return account;
   }
 
@@ -1569,8 +1636,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         ),
       ]);
     } catch (error) {
-      // Only the subject can collide: ids are random and identities store no secret.
-      if (String(error).includes("UNIQUE")) throw new HttpError(409, "That machine identity is already linked. Revoke that link first.");
+      if (String(error).includes("UNIQUE constraint failed: credentials.subject"))
+        throw refusal("IDENTITY_ALREADY_LINKED", "That machine identity is already linked. Revoke that link first.");
       throw error;
     }
     return NOTHING_ELSE;
@@ -1579,8 +1646,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function revokeRoute(me: Person, accountId: string, credentialId: string): Promise<Extra> {
     const account = await adminAccount(me, accountId);
     const [credential] = await loadCredentials(db, { id: credentialId });
-    if (credential?.account !== account.id) throw new HttpError(404, "This service account has no such key or identity");
-    if (credential.revokedAt !== null) throw new HttpError(409, "This is already revoked");
+    if (credential?.account !== account.id) throw refusal("CREDENTIAL_NOT_FOUND", "This service account has no such key or identity");
+    if (credential.revokedAt !== null) throw refusal("CREDENTIAL_REVOKED", ALREADY_REVOKED);
     const what = credential.kind === "key" ? "key" : "linked identity";
     await commit([
       revokeCredential(credential.id, now(), me.email),
@@ -1710,12 +1777,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return answer;
   }
 
-  /** Runs a write that changes what the app shows, and answers the overview, unless the write has an answer of its own. */
-  async function written({ me, request }: AskedByPerson, write: Write): Promise<Response> {
-    // A page from before an update doesn't ask for the overview and couldn't show it, so it's refused before anything changes.
-    if (new URL(request.url).searchParams.get("answer") !== "overview") throw new HttpError(400, OLD_PAGE);
+  /** Runs a write that changes what the app shows, and answers what `me` gets from GET /api/overview, unless it returns an answer. */
+  async function written(me: Person, write: Write): Promise<Response> {
     const answer = await write();
-    return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
+    return answer instanceof Response ? answer : json({ ...(await afterSaving(() => overview(me))), ...answer });
   }
 
   const services: Services = {
@@ -1736,6 +1801,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     workspace: workspaceRoute,
     overview: overviewRoute,
     exportGlossary: exportRoute,
+    importEntries: (me, body) => written(me, () => importRoute(me, body)),
+    keepFlagged: (me, body) => written(me, () => keepRoute(me, body)),
+    saveDrafts: saveDraftRoute,
+    discardDrafts: (me, body) =>
+      written(me, async () => {
+        await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
+        return NOTHING_ELSE;
+      }),
+    preview: previewRoute,
+    publish: (me, body) => written(me, () => publishRoute(me, body)),
+    pinRelease: (me, project, body) => written(me, () => pinRoute(me, project, body)),
+    askApproval: (me, body) => written(me, () => requestRoute(me, body)),
+    settleRequest: (me, id, action, body) => written(me, () => settleRoute(me, id, action, body)),
   };
 
   /** Every route: the operations, then those whose code is still here. */
@@ -1743,97 +1821,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     ...OPERATIONS,
     defineRoute({
       method: "POST",
-      path: "/api/import",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked, () => importRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/drafts",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: ({ me, body }) => saveDraftRoute(me, body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/drafts/discard",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) =>
-        written(asked, async () => {
-          await commit(takeDrafts(seenDrafts(asked.body), { mayBeGone: true }));
-          return NOTHING_ELSE;
-        }),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/drafts/headlines",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: ({ body }) => headlinesRoute(body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/preview",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: ({ me, body }) => previewRoute(me, body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/publish",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked, () => publishRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/requests",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked, () => requestRoute(asked.me, asked.body)),
-    }),
-    ...(["approve", "return", "withdraw"] as const).map((action) =>
-      defineRoute({
-        method: "POST",
-        path: `/api/requests/{id}/${action}`,
-        params: { id: ID },
-        signIn: "person",
-        body: {},
-        handle: (asked) => written(asked, () => settleRoute(asked.me, asked.params.id, action, asked.body)),
-      }),
-    ),
-    defineRoute({
-      method: "POST",
-      path: "/api/projects/{project}/pin",
-      params: { project: ID },
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked, () => pinRoute(asked.me, asked.params.project, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
       path: "/api/people",
       params: {},
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => peopleRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/reviews/keep",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked, () => keepRoute(asked.me, asked.body)),
+      handle: (asked) => written(asked.me, () => peopleRoute(asked.me, asked.body)),
     }),
     defineRoute({
       method: "POST",
@@ -1841,7 +1833,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       params: {},
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => modelSettingsRoute(asked.me, asked.body)),
+      handle: (asked) => written(asked.me, () => modelSettingsRoute(asked.me, asked.body)),
     }),
     defineRoute({
       method: "POST",
@@ -1849,7 +1841,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       params: {},
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => modelPriceRoute(asked.me, asked.body)),
+      handle: (asked) => written(asked.me, () => modelPriceRoute(asked.me, asked.body)),
     }),
     defineRoute({
       method: "POST",
@@ -1873,7 +1865,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       params: { id: ID },
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => updateAccountRoute(asked.me, asked.params.id, asked.body)),
+      handle: (asked) => written(asked.me, () => updateAccountRoute(asked.me, asked.params.id, asked.body)),
     }),
     defineRoute({
       method: "POST",
@@ -1889,7 +1881,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       params: { id: ID },
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => linkIdentityRoute(asked.me, asked.params.id, asked.body)),
+      handle: (asked) => written(asked.me, () => linkIdentityRoute(asked.me, asked.params.id, asked.body)),
     }),
     defineRoute({
       method: "POST",
@@ -1897,7 +1889,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       params: { id: ID, credential: ID },
       signIn: "person",
       body: {},
-      handle: (asked) => written(asked, () => revokeRoute(asked.me, asked.params.id, asked.params.credential)),
+      handle: (asked) => written(asked.me, () => revokeRoute(asked.me, asked.params.id, asked.params.credential)),
     }),
     ...(passkeys ? authRoutes({ db, config: passkeys, admins, event, written, commit }) : []),
   ];
@@ -1965,13 +1957,16 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return await route.handle({ ...arrived, me, body: await bodyOf(route, request) }, services);
     } catch (error) {
       if (error instanceof TranslationRequestError) return refused(error, context);
-      // Every refusal of a read has a code. The checks in parse.ts give none, as they also serve the saves, which have none yet.
-      if (me && route.method === "GET" && error instanceof HttpError && error.status === 400 && error.code === undefined)
-        throw refusal("INVALID_REQUEST", error.message);
+      // The checks of the body and in parse.ts give no code, as they also serve sign-in, which has none, and translations.
+      const asksPublishers = route.signIn === "serviceAccount" && route.method === "POST" && route.body !== "none" && !route.body.coded;
+      if (error instanceof HttpError && error.code === undefined && (me || asksPublishers)) {
+        const code = PLAIN_REFUSALS[error.status];
+        if (code) throw refusal(code, error.message);
+      }
       // People who save something learn that there is no room left. Everyone else gets the 500 of any other error.
       if (!me || route.method === "GET" || !isOutOfRoom(error)) throw error;
       context.error = errorDetail(error);
-      throw new HttpError(507, NO_ROOM_LEFT);
+      throw refusal("STORAGE_FULL", NO_ROOM_LEFT);
     } finally {
       if (route.signIn !== "none") size.warn();
     }

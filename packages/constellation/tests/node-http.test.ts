@@ -267,6 +267,7 @@ describe("nodeHandler", () => {
       expect(res.headers.connection).toBe("close");
       expect(JSON.parse(res.body)).toEqual({
         error: "The request has more than 100 bytes. Send less at a time",
+        code: "REQUEST_TOO_LARGE",
         requestId: res.headers["x-request-id"],
       });
     }

@@ -5,6 +5,7 @@ import { glossaryOperations } from "./glossaries.js";
 import { healthOperations } from "./health.js";
 import type { Operation } from "./operation.js";
 import { overviewOperations } from "./overview.js";
+import { publishOperations } from "./publish.js";
 import { requestOperations } from "./requests.js";
 import { ruleOperations } from "./rules.js";
 import { translateOperations } from "./translate.js";
@@ -20,6 +21,7 @@ export const OPERATIONS: readonly Operation[] = [
   ...entryOperations,
   ...ruleOperations,
   ...draftOperations,
+  ...publishOperations,
   ...requestOperations,
   ...documentOperations,
 ];

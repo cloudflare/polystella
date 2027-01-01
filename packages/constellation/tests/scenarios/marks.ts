@@ -31,10 +31,12 @@ const word = (id: string, translation: string, layer = at("blog", "ja-JP")): Ent
 type SaveAnswer = EntriesNow & Marks & { drafts: PlacedDraft[]; sourcesWithEntries: Record<string, boolean>; error?: string };
 
 export function defineMarksScenario(host: MarksHost, where: string): void {
-  const create = readingEverything(previewing(conforming(host.createConstellation)));
+  const createPlain = previewing(conforming(host.createConstellation));
   describe(`noticing what changed ${where}`, () => {
     let db: SqlDatabase;
     let app: ReturnType<typeof createConstellation>;
+    /** The same app without the tests' own way to read every entry. */
+    let plain: ReturnType<typeof createConstellation>;
     let email = ADMIN;
     /** Runs `run` before the read with this number, counted from when it's set. Its own reads don't count. */
     let interfere: { before: number; run: () => Promise<unknown> } | undefined;
@@ -42,10 +44,10 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
     let beforeWrite: (() => Promise<unknown>) | undefined;
     let afterWrite: (() => Promise<unknown>) | undefined;
 
-    async function call<T = EverythingAnswer>(path: string, body?: unknown) {
+    async function call<T = EverythingAnswer>(path: string, body?: unknown, on = app) {
       const init =
         body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-      const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
+      const response = await on.fetch(new Request(`https://constellation.test${path}`, init));
       return { status: response.status, body: (await response.json()) as T & { error?: string } };
     }
     const state = async () => (await call("/api/everything")).body;
@@ -101,14 +103,16 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
           return rows;
         },
       };
-      app = create({
+      const options: Parameters<typeof createPlain>[0] = {
         db,
         snapshots,
         admins: [ADMIN],
         identity: async () => ({ email }),
         formats: [{ id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] }],
         log: () => {},
-      });
+      };
+      app = readingEverything(createPlain)(options);
+      plain = createPlain(options);
     });
 
     beforeEach(async () => {
@@ -443,7 +447,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       const comparable = (body: object) => JSON.parse(JSON.stringify({ ...body, database: null })) as Record<string, unknown>;
       for (const [pathOf, bodyOf] of writes) {
         const path = await pathOf();
-        const { status, body } = await call(`${path}?answer=overview`, await bodyOf());
+        const { status, body } = await call(path, await bodyOf(), plain);
         expect(status, `${path}: ${body.error}`).toBe(200);
         const { imported, conflicts, theirs, ...answer } = body as typeof body & Record<string, unknown>;
         expect(comparable(answer), path).toEqual(comparable(await overview()));

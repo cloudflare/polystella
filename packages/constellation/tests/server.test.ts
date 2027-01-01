@@ -158,7 +158,7 @@ describe("service account keys and machine identities", () => {
     }
     // A bad key on create stores neither the account nor a key.
     const refused = await call("POST", "/api/service-accounts", { name: "Bad", grants: [], key: { name: "" } });
-    expect(refused).toEqual({ status: 400, body: { error: "key.name can't be empty" } });
+    expect(refused).toEqual({ status: 400, body: { error: "key.name can't be empty", code: "INVALID_REQUEST" } });
     expect((await stateOf()).serviceAccounts.map((a) => a.name)).toEqual(["CI"]);
     expect((await addKey("00000000-0000-0000-0000-000000000000")).status).toBe(404);
   });
@@ -283,7 +283,10 @@ describe("service account keys and machine identities", () => {
     const ci = await createAccount("CI", readGrant("blog"));
     const other = await createAccount("Other", readGrant("blog"));
     expect((await link(ci.id)).status).toBe(200);
-    const taken = { status: 409, body: { error: "That machine identity is already linked. Revoke that link first." } };
+    const taken = {
+      status: 409,
+      body: { error: "That machine identity is already linked. Revoke that link first.", code: "IDENTITY_ALREADY_LINKED" },
+    };
     expect(await link(ci.id)).toEqual(taken);
     expect(await link(other.id, { name: "Steal", subject: CLIENT_ID })).toEqual(taken);
     const [identity] = (await stateOf()).credentials.filter((c) => c.kind === "identity");
@@ -304,7 +307,7 @@ describe("service account keys and machine identities", () => {
     const ci = await createAccount("CI", readGrant("blog"));
     const answers = await Promise.all([revoke(ci.id, ci.keyId), revoke(ci.id, ci.keyId)]);
     expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
-    expect(answers.find((a) => a.status === 409)?.body).toEqual({ error: "This is already revoked" });
+    expect(answers.find((a) => a.status === 409)?.body).toEqual({ error: "This is already revoked", code: "CREDENTIAL_REVOKED" });
     expect((await stateOf()).events.filter((e) => e.title.includes("revoked")).map((e) => e.title)).toEqual([
       "Inger revoked the key “First key” of CI (service account)",
     ]);
@@ -2763,7 +2766,7 @@ describe("service accounts", () => {
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) }) });
     await publishAll();
     const gone = await submit(mobile.key, [add({ kind: "term", value: term("m2", MOBILE_DE, "swipe", "wischen") })]);
-    expect(gone).toEqual({ status: 403, body: { error: "This service account can't draft term:m2" } });
+    expect(gone).toEqual({ status: 403, body: { error: "This service account can't draft term:m2", code: "DRAFT_NOT_ALLOWED" } });
     expect((await fetchBundle("/api/v1/glossaries/blog/mobile", mobile.key)).status).toBe(410);
   });
 
@@ -2824,6 +2827,7 @@ describe("service accounts", () => {
     expect((await submit(ci.key, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Warenkorb") })])).status).toBe(400);
     expect((await submit(ci.key, [{ ref: "rule:never-existed", after: null }])).body).toEqual({
       error: "This service account can't draft rule:never-existed",
+      code: "DRAFT_NOT_ALLOWED",
     });
     const moved = await submit(ci.key, [add({ kind: "term", value: term("blog-cart", WWW_DE, "cart", "Korb") })]);
     expect(moved.status).toBe(400);
@@ -2859,7 +2863,7 @@ describe("service accounts", () => {
     expect((await call("POST", `/api/requests/${theirs}/withdraw`, {})).status).toBe(403);
     user = ADMIN;
 
-    const missing = { status: 404, body: { error: "This service account has no such request" } };
+    const missing = { status: 404, body: { error: "This service account has no such request", code: "REQUEST_NOT_FOUND" } };
     for (const id of [theirs, personal, "00000000-0000-0000-0000-000000000000"]) {
       expect(await asBot(a.key, "POST", `/api/v1/requests/${id}/withdraw`, {}), id).toEqual(missing);
     }
@@ -2965,6 +2969,7 @@ describe("service accounts", () => {
         const narrow = await callerFor(via, await createAccount("Narrow", grants));
         expect((await narrow("POST", "/api/v1/requests", { items: [rules] })).body).toEqual({
           error: "This service account can't draft inflection:en",
+          code: "DRAFT_NOT_ALLOWED",
         });
       }
       // The rules live in Shared's All-locales layer, so a grant on that layer is enough, as is one on every project.
@@ -3129,7 +3134,7 @@ describe("service accounts", () => {
     expect((await submit(ci.key, [{ ref: "rule:w1", after: null }])).status).toBe(200);
     const denied = await submit(ci.key, [{ ref: "term:blog-cart", after: null }]);
     const missing = await submit(ci.key, [{ ref: "term:nope", after: null }]);
-    expect(denied).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
+    expect(denied).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart", code: "DRAFT_NOT_ALLOWED" } });
     expect(missing.status).toBe(403);
   });
 
@@ -3243,7 +3248,7 @@ describe("service accounts", () => {
     });
     expect(await submit(ci.key, [{ ref: "term:blog-cart", after: null }])).toEqual({
       status: 403,
-      body: { error: "This service account can't draft term:blog-cart" },
+      body: { error: "This service account can't draft term:blog-cart", code: "DRAFT_NOT_ALLOWED" },
     });
     expect((await stateOf()).requests).toEqual([]);
   });
@@ -3264,7 +3269,7 @@ describe("service accounts", () => {
     expect(asEverywhere.body.error).toMatch(/was deleted and can't be used again/);
     expect(await submit(blogOnly.key, [revived])).toEqual({
       status: 403,
-      body: { error: "This service account can't draft project:blog" },
+      body: { error: "This service account can't draft project:blog", code: "DRAFT_NOT_ALLOWED" },
     });
 
     // Its entries went with it, so there's nothing left to delete or edit.
@@ -3295,7 +3300,7 @@ describe("service accounts", () => {
     await call("POST", "/api/drafts/discard", { refs: ["term:left"] });
     expect(await submit(blogOnly.key, [deletion])).toEqual({
       status: 403,
-      body: { error: "This service account can't draft term:left" },
+      body: { error: "This service account can't draft term:left", code: "DRAFT_NOT_ALLOWED" },
     });
     const accepted = await submit(everywhere.key, [deletion]);
     expect(accepted.status).toBe(200);
@@ -3362,7 +3367,7 @@ describe("service accounts", () => {
     const ci = await createAccount("CI", [grant("blog", "mobile", "*", ["glossary:draft"])]);
     const missingSource = await submit(ci.key, [add({ kind: "term", value: term("x", at("blog", "de-DE", "nope"), "a", "b") })]);
     const otherSource = await submit(ci.key, [add({ kind: "term", value: term("x", at("blog", "de-DE"), "a", "b") })]);
-    expect(missingSource).toEqual({ status: 403, body: { error: "This service account can't draft term:x" } });
+    expect(missingSource).toEqual({ status: 403, body: { error: "This service account can't draft term:x", code: "DRAFT_NOT_ALLOWED" } });
     expect(otherSource).toEqual(missingSource);
   });
 
@@ -3370,7 +3375,7 @@ describe("service accounts", () => {
     await seed();
     const ci = await createAccount("CI", wwwGrant);
     const taken = await submit(ci.key, [add({ kind: "term", value: term("blog-cart", WWW_DE, "cart", "Korb") })]);
-    expect(taken).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
+    expect(taken).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart", code: "DRAFT_NOT_ALLOWED" } });
   });
 
   it("caps an account's pending and recent requests, while settling, people and other accounts still work", async () => {

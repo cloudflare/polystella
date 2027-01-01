@@ -56,7 +56,7 @@ function signedIn(db: SqlDatabase, snapshots = memorySnapshots()) {
   const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
   return async (path: string, body: object): Promise<{ status: number; text: string }> => {
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-    const response = await app.fetch(new Request(`https://constellation.test${path}?answer=overview`, init));
+    const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, text: await response.text() };
   };
 }
