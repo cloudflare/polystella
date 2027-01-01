@@ -135,7 +135,8 @@ export function conforming(create: typeof createConstellation, only?: "workspace
     return {
       async fetch(request) {
         // Only a documented body is read again. Cloning any other would change how an endless one is read.
-        const sent = documented(request, paths)?.operation.requestBody ? request.clone() : request;
+        const found = documented(request, paths);
+        const sent = found?.fits && found.operation.requestBody ? request.clone() : request;
         const response = await app.fetch(request);
         problems.push(...(await problemsOf(sent, response.clone(), paths)));
         return response;
