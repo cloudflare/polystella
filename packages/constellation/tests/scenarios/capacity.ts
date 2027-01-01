@@ -976,11 +976,12 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         for (const { limit, no } of limitsOf4) {
           await begin({ slots: 20, pools: pools({ left: [MODEL, fourth], right: [OTHER_MODEL, THIRD_MODEL] }, limit) });
           await permits(2, () => user({ model: MODEL }));
-          await permits(4, () => user({ model: OTHER_MODEL }));
+          await permits(3, () => user({ model: OTHER_MODEL }));
           // The first is in both now, and the second in none.
           const mistake = { slots: 20, pools: pools({ left: [MODEL, fourth], right: [MODEL, THIRD_MODEL] }, limit) };
           for (let restarts = 0; restarts < 3; restarts += 1) {
             await world.restart(mistake);
+            if (restarts === 0) await granted(user({ model: THIRD_MODEL }));
             expect(await user({ model: THIRD_MODEL })).toEqual({ granted: false, ...no });
           }
           await permits(2, () => user({ model: fourth }));
