@@ -487,7 +487,7 @@ The answer's own `status` sums up all locales the same way.
 
 ### Hints
 
-A hint explains one text to the model, such as whether “Open” is a verb. Name a catalog message by its key, and a selected text by its path without wildcards (`products[0].name`, `title`). The model never translates or returns a hint. One that matches no text is refused with `INVALID_HINTS` before anything is sent, so a renamed key can't lose its hint unnoticed. `text` and the body of a Markdown document take none.
+A hint explains one text to the model, such as whether “Open” is a verb. Name a catalog message by its key, and a selected text by its path without wildcards (`products[0].name`, `title`). The model never translates or returns a hint. One that matches no text is refused with `INVALID_HINTS` before anything is sent, so a renamed key can't lose its hint unnoticed. That goes for every key, also `__proto__`. `text` and the body of a Markdown document take none.
 
 ### Instructions and model
 

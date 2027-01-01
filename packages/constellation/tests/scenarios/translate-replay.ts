@@ -377,6 +377,17 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(1);
     });
 
+    it("knows a request by each of its hints, also one for __proto__", async () => {
+      const request = (hints: string): string =>
+        `{"project":"bookshop","targetLocales":["fr-FR"],"format":"catalog","content":{"__proto__":"One","a":"Two"},"context":{"hints":${hints}}}`;
+      const first = await send(request('{"__proto__":"A number","a":"Another"}'), "k");
+      expect(first.status).toBe(200);
+      expect((await send(request('{"__proto__":"A number","a":"Another"}'), "k")).answer.replayOf).toBe(first.answer.requestId);
+      for (const other of ['{"__proto__":"A person","a":"Another"}', '{"a":"Another"}', '{"a":"Another","__proto__":"A number"}'])
+        expect(await send(request(other), "k")).toMatchObject({ status: 409, answer: { code: "IDEMPOTENCY_KEY_REUSED" } });
+      expect(calls).toHaveLength(1);
+    });
+
     it("runs one of several identical requests sent at once, and tells the others to come back", async () => {
       const { asked, answer } = slowProvider();
       // Every lookup waits for the others, so all four find the key free and the claim has to decide.
