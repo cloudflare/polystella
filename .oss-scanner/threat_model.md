@@ -423,7 +423,9 @@ The deployment picks one identity: Cloudflare Access (`access()`), the
 built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 (`trustedHeader()`, see assumption 3).
 
-- `/api/` requests without an identity get 401. The Access adapter checks the
+- `/api/` requests without an identity get 401. An identity with a blank email
+  (empty or only whitespace) counts as none there, and blank `admins` entries are
+  ignored. The Access adapter checks the
   JWT signature, issuer, audience (one of the configured AUD tags) and expiry.
   A JWT with an email is a person; one with an empty `sub` and a service token
   Client ID (32 hex characters, then `.access`) in `common_name`, as Access

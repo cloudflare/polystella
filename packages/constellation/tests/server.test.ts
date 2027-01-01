@@ -36,6 +36,7 @@ import {
   readingEverything,
   type EverythingAnswer,
 } from "./fixtures.js";
+import { defineIdentityEmailScenario } from "./scenarios/identity-email.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -43,6 +44,8 @@ const EDITOR = { email: "roberta@example.com", name: "Roberta" };
 let user: SignedInUser | MachineIdentity | null;
 let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
+
+defineIdentityEmailScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
 
 describe("service account keys and machine identities", () => {
   const CLIENT_ID = "e367826f93b8d71185e03fe518aff3b4.access";
