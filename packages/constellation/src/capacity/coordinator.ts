@@ -13,6 +13,7 @@ import {
   type WaitingLocale,
   checkCall,
   checkLimits,
+  sendableLimits,
 } from "./capacity.js";
 import { type CapacityChanges, CapacityDecisions, type LoadedCapacity } from "./decisions.js";
 
@@ -100,7 +101,10 @@ export class CapacityCoordinator implements Capacity {
   }
 
   status(): Promise<CapacityStatus> {
-    return this.#run((decisions, now) => ({ limits: this.#ownLimits, ...decisions.status(now) }));
+    return this.#run((decisions, now) => ({
+      limits: sendableLimits(this.#ownLimits) as Partial<CapacityLimits>,
+      ...decisions.status(now),
+    }));
   }
 
   /** Gives out what became free by time alone. */

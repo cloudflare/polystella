@@ -71,6 +71,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return prototype === null || prototype === Object.prototype;
 }
 
+/**
+ * A copy that a Durable Object can send, which not every object is. `checkLimits` finds the same mistakes in it: an object that isn't
+ * plain becomes a list with the same entries, and a function or symbol becomes null.
+ */
+export function sendableLimits(own: unknown): unknown {
+  if (typeof own === "function" || typeof own === "symbol") return null;
+  if (typeof own !== "object" || own === null) return own;
+  const entries = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, sendableLimits(value)]));
+  return isRecord(own) ? entries : Object.assign([], entries);
+}
+
 const POOL_LIMITS = ["callsAtOnce", "requestsPerMinute", "tokensPerMinute"];
 
 /** An undefined limit is a mistake too: it can come from a variable that isn't set. */
@@ -185,7 +196,7 @@ export type CapacityAnswer =
   | { granted: false; reason: NoPermitReason; retryAfterMs?: number | undefined };
 
 export interface CapacityStatus {
-  /** What the coordinator really runs with, as it was given, for `checkLimits`. During a deploy that can be older than what the app has. */
+  /** What the coordinator really runs with, for `checkLimits`: a copy of what it was given. During a deploy that can be older than what the app has. */
   limits: Partial<CapacityLimits>;
   slots: number;
   /** Slots with a permit that is out. */

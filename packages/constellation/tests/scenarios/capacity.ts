@@ -1089,6 +1089,43 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         expect(checkLimits((await world.capacity.status()).limits).problemWith(MODEL)).toBeTypeOf("string");
       });
 
+      class Shared {
+        models = [MODEL];
+        requestsPerMinute = 8;
+      }
+
+      // A Durable Object can send only plain data, and the app reads there why its calls are refused.
+      it.each<[string, unknown]>([
+        ["correct pools without a prototype", { pools: Object.assign(Object.create(null), { [MODEL]: fine }) }],
+        ["a correct pool without a prototype", { pools: { [MODEL]: Object.create(null) } }],
+        [
+          "limits of a class",
+          new (class {
+            slots = 8;
+          })(),
+        ],
+        [
+          "pools of a class",
+          {
+            pools: new (class {
+              [MODEL] = fine;
+            })(),
+          },
+        ],
+        ["pools in a Map", { pools: new Map([[MODEL, fine]]) }],
+        ["a pool of a class, which lists a model with an entry of its own", { pools: { [MODEL]: {}, shared: new Shared() } }],
+        ["a limit in a prototype", { pools: { [MODEL]: Object.create(fine) } }],
+        ["a limit that is a symbol", { pools: { [MODEL]: { requestsPerMinute: Symbol("8") } } }],
+        ["a limit that is a function", { pools: { [MODEL]: { requestsPerMinute: () => 8 } } }],
+        ["a limit that isn't set", { pools: { [MODEL]: { requestsPerMinute: undefined } } }],
+      ])("is the same in the status as in the limits that were given: %s", async (_, own) => {
+        const limits = own as Partial<CapacityLimits>;
+        await begin(limits);
+        const problem = checkLimits(limits).problemWith(MODEL);
+        expect(await user()).toMatchObject({ granted: problem === undefined });
+        expect(checkLimits((await world.capacity.status()).limits).problemWith(MODEL)).toBe(problem);
+      });
+
       it("stops a turn's next call and leaves nobody in line, also for a slot that was offered", async () => {
         await begin({ slots: 3 });
         const turn = await granted(background("running"));
