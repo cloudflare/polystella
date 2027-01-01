@@ -1,14 +1,20 @@
-import { TRANSLATION_FAILURE_CODES, type TranslationFailureCode, type TranslationOutcome } from "@cloudflare/polystella-core";
+import { TRANSLATION_FAILURE_CODES, type TranslationOutcome } from "@cloudflare/polystella-core";
 import * as z from "zod";
 import { type ProviderCall, usageSchema } from "./calls.js";
 import type { ReadContent } from "./content.js";
 
 /** Why a text or a locale has an error or a warning. */
-export const PROBLEM_CODES = [...TRANSLATION_FAILURE_CODES, "STRUCTURE_CHANGED", "NO_GLOSSARY"] as const;
+export const PROBLEM_CODES = [...TRANSLATION_FAILURE_CODES, "STRUCTURE_CHANGED", "CAPACITY_UNAVAILABLE", "NO_GLOSSARY"] as const;
 export type TranslationProblemCode = (typeof PROBLEM_CODES)[number];
 
 /** Why a request failed although it ran. */
-export const RESULT_CODES = ["TRANSLATION_FAILED", "DEADLINE_EXCEEDED", "OUTPUT_TOO_LONG", "INVALID_CONTENT"] as const;
+export const RESULT_CODES = [
+  "TRANSLATION_FAILED",
+  "DEADLINE_EXCEEDED",
+  "CAPACITY_UNAVAILABLE",
+  "OUTPUT_TOO_LONG",
+  "INVALID_CONTENT",
+] as const;
 export type TranslationResultCode = (typeof RESULT_CODES)[number];
 
 // These schemas describe the answers in the API's OpenAPI document and give them their types. Nothing is parsed with them.
@@ -66,6 +72,14 @@ const resultSchema = z.object({
   status: statusSchema,
   results: z.record(z.string(), localeSchema).describe("By target locale."),
   usage: usageSchema,
+  retryAfterSeconds: z
+    .number()
+    .optional()
+    .describe(
+      "Seconds to wait before sending the texts with CAPACITY_UNAVAILABLE again. Set whenever there is one, whatever the status. Repeat " +
+        "a 503 or 500 with the same Idempotency-Key. After a 200, whose answer is kept, send what is missing with a new one.",
+    )
+    .meta({ type: "integer" }),
 });
 
 export type TranslationResult = z.infer<typeof resultSchema>;
@@ -86,7 +100,7 @@ export const answerSchema = z
 /** `replayOf` is the id of the request that made the result, when that was an earlier one with the same `Idempotency-Key`. */
 export type TranslationAnswer = Omit<z.infer<typeof answerSchema>, "requestId">;
 
-const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
+const PROBLEMS: Partial<Record<TranslationProblemCode, string>> = {
   PLACEHOLDER_MISMATCH: "The translation lost, added or changed a placeholder",
   MARKUP_MISMATCH: "The translation changed a link, code, a component or another part that isn't wording",
   INVALID_MESSAGE: "The translation isn't a valid message, or its plural forms are wrong for the locale",
@@ -97,11 +111,12 @@ const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
   SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call",
   DEADLINE_EXCEEDED: "Time ran out before this text was translated",
+  CAPACITY_UNAVAILABLE: "No call to a model could start in time for this text. Send it again later",
 };
 
 const problem = (code: TranslationProblemCode, segment: string, details: string[] | undefined): TranslationProblem => ({
   code,
-  message: PROBLEMS[code as TranslationFailureCode] ?? "The model provider couldn't answer",
+  message: PROBLEMS[code] ?? "The model provider couldn't answer",
   segment,
   ...(details === undefined ? {} : { details }),
 });

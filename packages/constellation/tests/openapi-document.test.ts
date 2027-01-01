@@ -70,6 +70,21 @@ describe("the OpenAPI document", () => {
     }
   });
 
+  it("says that a 503 paid nothing, and has both forms of its answer: refused at once, or with every text's reason", () => {
+    const { description, headers, content } = openapi.paths["/api/v1/translate"].post.responses[503];
+    expect(description).toMatch(/nothing was paid.*Retry-After/);
+    expect(headers).toHaveProperty("Retry-After");
+    const [refused, failed, ...others] = content["application/json"].schema.anyOf;
+    expect(others).toEqual([]);
+    expect(refused?.required).toEqual(["error", "code", "requestId"]);
+    expect(refused?.properties).toHaveProperty("retryAfterSeconds");
+    expect(failed).toEqual({ $ref: "#/components/schemas/TranslationFailed" });
+    const { TranslationFailed, TranslationAnswer } = openapi.components.schemas;
+    expect(TranslationFailed.allOf).toContainEqual({ $ref: "#/components/schemas/TranslationAnswer" });
+    expect(TranslationAnswer.required).toContain("results");
+    expect(TranslationAnswer.properties.retryAfterSeconds.description).toMatch(/same Idempotency-Key.*new one/);
+  });
+
   it("closes no list of codes, which would break clients on a new one", async () => {
     expect(closedCodes(await served())).toEqual([]);
   });

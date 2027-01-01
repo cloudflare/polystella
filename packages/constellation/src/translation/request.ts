@@ -27,6 +27,7 @@ export type TranslationRequestErrorCode =
   | "IDEMPOTENCY_KEY_REUSED"
   | "ANSWER_NOT_KEPT"
   | "DEADLINE_EXCEEDED"
+  | "CAPACITY_UNAVAILABLE"
   | "CANCELLED";
 
 /**

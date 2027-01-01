@@ -280,6 +280,7 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   TRANSLATION_FAILED: 500,
   DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
+  CAPACITY_UNAVAILABLE: 503,
 };
 
 /** Built by the first request for it. It is the same for every installation. */
