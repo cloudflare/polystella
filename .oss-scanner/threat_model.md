@@ -592,7 +592,7 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 - **Operator recovery (Node only)** has no web route. The
   `polystella-constellation recover` command needs shell access to the
   server's data directory, refuses unless stdin and stdout are a terminal
-  (no override), and only accepts an email in `admins`. Its link works once,
+  (no override), and only accepts a non-blank email in `admins`. Its link works once,
   for 1 hour, and is stored as a hash in its own table, so it can't stand in
   for a sign-in link or the reverse. Making one cancels that admin's earlier
   recovery links and nothing else. Using one adds the new passkey and, in the
