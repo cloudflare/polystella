@@ -6,7 +6,7 @@ import { ANSWER_HEADERS, type Answer, type Operation } from "./operations/operat
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.2.0";
+const API_VERSION = "1.3.0";
 
 type Schema = Record<string, unknown>;
 
@@ -89,7 +89,8 @@ function schemaWriter(components: Schema): (schema: z.ZodType) => unknown {
 }
 
 function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unknown): Schema {
-  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, body, answers } = operation;
+  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, answers } = operation;
+  const body = operation.method === "POST" && operation.body !== "none" ? operation.body : undefined;
   const parameters = [
     ...Object.entries(params).map(([name, pattern]) => {
       const { schema, ...doc } = paramDocs[name] ?? {};
@@ -109,7 +110,7 @@ function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unkno
     // shortcut: a person's sign-in shows as none, name its scheme before a document lists such an operation.
     security: signIn === "serviceAccount" ? [{ serviceAccountKey: [] }] : [],
     ...(parameters.length === 0 ? {} : { parameters }),
-    ...(body === undefined || body === "none" ? {} : { requestBody: { required: true, content: content(body) } }),
+    ...(body === undefined ? {} : { requestBody: { required: true, content: content(body) } }),
     responses: Object.fromEntries(
       Object.entries(answers).map(([status, answer]) => {
         const headers = ["X-Request-Id", ...(answer.headers ?? [])].map((name) => [name, { $ref: `#/components/headers/${name}` }]);

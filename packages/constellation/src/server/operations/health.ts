@@ -39,7 +39,6 @@ export const healthOperations = [
     params: {},
     summary: "Check that the app is running",
     description: "Touches no storage. HEAD works too.",
-    head: true,
     audience: "public",
     signIn: "none",
     answers: { 200: { description: "The process runs.", schema: z.object({ status: z.literal("ok") }) } },
@@ -52,7 +51,6 @@ export const healthOperations = [
     params: {},
     summary: "Check that the app can serve requests",
     description: "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
-    head: true,
     audience: "public",
     signIn: "none",
     answers: {

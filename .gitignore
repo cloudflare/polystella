@@ -58,3 +58,7 @@ apps/
 
 # Constellation local dev data
 packages/constellation/.data/
+
+# Playwright output
+packages/constellation/workspace/playwright-report/
+packages/constellation/workspace/test-results/

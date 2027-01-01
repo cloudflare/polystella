@@ -57,16 +57,17 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 
 ## Packages and subpaths
 
-| Subpath       | Contents                                                                                                                                                   |
-| :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| root          | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                             |
-| `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
-| `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
-| `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
-| `dist/ui`     | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                           |
-| `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
+| Subpath            | Contents                                                                                                                                                                                                          |
+| :----------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| root               | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                                                                                    |
+| `/server`          | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in.                                                        |
+| `/cloudflare`      | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                                                                            |
+| `/cloudflare/jobs` | For background jobs, which don't exist yet: `CapacityObject`, the Durable Object that decides who may call the AI next, and `durableCapacity()`, which asks it. Loads only on Workers.                            |
+| `/node`            | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`. `nodeCapacity()` is the same as `CapacityObject` for one Node process. |
+| `dist/ui`          | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                                                                                  |
+| `template/`        | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                                                                                      |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root, `/adapters`, `/catalog/translate` and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, key path checks, message syntaxes, model setting types, list prices and which models take a temperature.
+The root, `/server`, `/cloudflare` and `/cloudflare/jobs` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root, `/adapters`, `/catalog/translate` and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, key path checks, message syntaxes, model setting types, list prices and which models take a temperature.
 
 ## Running it
 

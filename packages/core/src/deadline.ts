@@ -31,18 +31,24 @@ export interface Deadline {
   guard(translator: Translator): Translator;
 }
 
-/** Runs `run` with a deadline at `at`, in epoch milliseconds, or with none, and leaves no timer or listener behind. */
+/**
+ * Runs `run` with a deadline at `at`, in epoch milliseconds, or with none, and leaves no timer or listener behind. It
+ * doesn't pass while `replaying`: saved answers cost nothing, and what they finished must be kept.
+ */
 export async function withDeadline<T>(
   at: number | undefined,
   cancellation: AbortSignal | undefined,
   run: (deadline: Deadline | undefined) => Promise<T>,
+  replaying: () => boolean = () => false,
 ): Promise<T> {
   if (at === undefined) return run(undefined);
   if (!Number.isFinite(at)) throw new Error(`[polystella] deadline must be a time in epoch milliseconds, got ${String(at)}`);
   const controller = new AbortController();
   const { signal } = controller;
   const error = new DeadlineExceededError();
-  const expire = (): void => controller.abort(error);
+  const expire = (): void => {
+    if (!replaying()) controller.abort(error);
+  };
   const onCancel = (): void => controller.abort(cancellation?.reason);
   // Synchronous work can hold the timer back, so the clock is read too. Aborting keeps retries from outliving it.
   const passed = (): boolean => {
@@ -64,7 +70,7 @@ export async function withDeadline<T>(
 
   if (cancellation?.aborted === true) onCancel();
   cancellation?.addEventListener("abort", onCancel, { once: true });
-  const timer = passed() ? undefined : setTimeout(expire, Math.min(at - Date.now(), MAX_TIMER_MS));
+  const timer = passed() ? undefined : setTimeout(expire, Math.min(Math.max(at - Date.now(), 0), MAX_TIMER_MS));
   try {
     const result = await run(deadline);
     // When both happened, the caller's cancellation wins.

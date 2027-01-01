@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { EMPTY_GLOSSARY, PermanentProviderError, translateSegments, type Segment, type Translator } from "../src/index.js";
+import {
+  CheckpointError,
+  EMPTY_GLOSSARY,
+  PermanentProviderError,
+  translateSegments,
+  type Segment,
+  type TranslateSegmentsOptions,
+  type TranslationCheckpoint,
+  type Translator,
+} from "../src/index.js";
 
 const segment = (id: string, text: string): Segment => ({ id, text });
 
@@ -106,6 +115,111 @@ describe("translateSegments", () => {
     });
     expect(translated.batchCount).toBe(4);
     expect([...translated.translations.keys()].sort()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  describe("one batch sent alone, with its whole sections in glossaryContext", () => {
+    const rule = { category: "tone", instruction: "Be brief", when: { pattern: "gadget" } };
+    const options = {
+      ...commonOptions,
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { widget: "peca", gadget: "aparelho", gizmo: "coisa" }, styleRules: [rule] },
+      inputTokenBudget: 20,
+      partialResults: true,
+    };
+    const markdown = (id: string, text: string): Segment => ({ id, text, markup: "markdown" });
+    const sections = [
+      [
+        markdown("a1", "The widget opens the garden gate from inside."),
+        markdown("a2", "Nothing in here is on any of the lists at all."),
+        // Only in the address, which the model never sees.
+        markdown("a3", "Read [the page](https://example.com/gizmo) first, and then the rest."),
+        markdown("a4", "A gadget."),
+      ],
+      [markdown("b1", "A gizmo.")],
+      [markdown("c1", "Neither.")],
+    ];
+
+    /** The requests, each with the segments it carries. */
+    const requestsOf = async (own: Pick<TranslateSegmentsOptions, "segments" | "groups" | "glossaryContext">) => {
+      const requests: { ids: string[]; prompt: string }[] = [];
+      const translator: Translator = { modelId: "stub/none", translate: async () => Promise.reject(new Error("not sent")) };
+      await translateSegments({
+        ...options,
+        ...own,
+        translator,
+        onBatchAttempt: ({ segments, systemPrompt, userPrompt }) =>
+          void requests.push({ ids: segments.map(({ id }) => id), prompt: `${systemPrompt}\n${userPrompt}` }),
+      });
+      return requests;
+    };
+    const segments = sections.flat();
+    const alone = async (ids: string[], glossaryContext?: Segment[][]) =>
+      requestsOf({ segments: segments.filter(({ id }) => ids.includes(id)), glossaryContext });
+
+    it("makes the same requests as one call for everything", async () => {
+      const together = await requestsOf({ segments, groups: sections });
+      // A long section in several batches, whose last one also holds the sections after it.
+      expect(together.map(({ ids }) => ids)).toEqual([["a1"], ["a2"], ["a3"], ["a4", "b1", "c1"]]);
+      for (const request of together) expect(await alone(request.ids, sections)).toEqual([request]);
+    });
+
+    it("sends guidance that only another part of the section needs, and none for an address", async () => {
+      const [request] = await alone(["a2"], sections);
+      for (const guidance of ["widget", "gadget", "Be brief"]) expect(request?.prompt).toContain(guidance);
+      expect(request?.prompt).not.toContain("gizmo");
+      expect((await alone(["a2"]))[0]?.prompt).not.toContain("widget");
+    });
+
+    it("keeps each section's guidance to its own segments", async () => {
+      const [request] = await alone(["a4", "b1", "c1"], sections);
+      expect(request?.prompt).toContain('widget -> peca [only: "a4"]');
+      expect(request?.prompt).toContain('gizmo -> coisa [only: "b1"]');
+    });
+  });
+
+  it("refuses a glossaryContext with one id twice, before any call", async () => {
+    const translator = makeEchoTranslator();
+    const [a, again] = [segment("a", "widget"), segment("a", "gizmo")];
+    const twice = translateSegments({ ...commonOptions, translator, segments: [a], glossaryContext: [[a], [again]], partialResults: true });
+    await expect(twice).rejects.toThrow('duplicate segment id "a"');
+    expect(translator.calls).toHaveLength(0);
+  });
+
+  it("refuses a segment that isn't in glossaryContext, before any call", async () => {
+    const translator = makeEchoTranslator();
+    const [known, unknown] = [segment("a", "hello"), segment("b", "world")];
+    const options = { ...commonOptions, translator, glossaryContext: [[known]] };
+    await expect(translateSegments({ ...options, segments: [known, unknown] })).rejects.toThrow(
+      "must be in one of the sections in glossaryContext",
+    );
+    expect(translator.calls).toEqual([]);
+    await translateSegments({ ...options, segments: [known] });
+  });
+
+  it("refuses to continue from a checkpoint made with another glossaryContext", async () => {
+    const translator = makeEchoTranslator();
+    const segments = [segment("a", "hello")];
+    const saved: TranslationCheckpoint[] = [];
+    const translate = (glossaryContext?: Segment[][], continueFrom?: TranslationCheckpoint) =>
+      translateSegments({
+        ...commonOptions,
+        translator,
+        segments,
+        glossaryContext,
+        onCheckpoint: (checkpoint) => void saved.push(checkpoint),
+        continueFrom,
+      });
+    const section = [[...segments, segment("b", "world")]];
+    await translate(section);
+    const checkpoint = saved.at(-1);
+    await translate(structuredClone(section), checkpoint);
+    const others = [
+      undefined,
+      [segments],
+      [[...segments, segment("b", "moon")]],
+      [[...segments, { ...segment("b", "world"), markup: "html" as const }]],
+    ];
+    for (const other of others) await expect(translate(other, checkpoint)).rejects.toThrow(CheckpointError);
+    expect(translator.calls).toHaveLength(1);
   });
 
   it("rejects groups that omit segments", async () => {

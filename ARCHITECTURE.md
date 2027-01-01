@@ -792,6 +792,47 @@ the CLIs.
   loops restore that result. Cancellation wins when both happened.
 - A provider error whose retry the deadline cuts off gives
   `DEADLINE_EXCEEDED` alone; its attempt event has the error.
+- It doesn't pass while a [checkpoint](#checkpoints)'s saved answers are
+  taken, so a passed one still returns what was accepted, also when the
+  last saved call ended in a permanent error.
+
+<a id="checkpoints"></a>
+
+**Checkpoints.** `translateSegments` and the catalog calls take
+`onCheckpoint` and `continueFrom`, so a caller can stop between two
+provider calls and [go on later](./UBIQUITOUS_LANGUAGE.md#checkpoint) in
+another process. Not set by Astro, EmDash or the CLIs, and without them
+nothing changes.
+
+- [`checkpoint.ts`](./packages/core/src/checkpoint.ts) saves the calls,
+  not the state they led to. Going on runs the same code again, and
+  `sendBatch`, which every request of both paths goes through, takes the
+  saved answers before it makes a call. Calls used, the place in the
+  fallback chain, splits and corrections follow from them.
+- That works because a translation depends only on its input, options and
+  answers. Anything else that changes a request or a check would break
+  it, so the validator's findings are saved too, one list per check, also
+  without a validator, and requests go one after another. Findings from
+  after the deadline are not saved: that check may have seen only part of
+  the answers, and the rest would then pass unjudged.
+- A saved answer costs no retry delay, and the caller's `onBatchAttempt`
+  and `onRetry` don't see it. The attempt ledger does.
+- A checkpoint is refused with `CheckpointError` before any provider call
+  when its shape, version or input hash is wrong, or when the requests
+  differ from the saved ones. The hash covers everything that shapes
+  requests and Core's checks, so an option that does must be added to
+  `fingerprintOf`. It can't cover the validator, a function.
+- Whatever `onCheckpoint` throws aborts the call like a cancellation, so
+  no retry or partial result holds it up.
+- Provider errors are saved as how Core reacts to them, never their text,
+  which can quote the provider or a key. The live error is replaced the
+  same way, so stopped and uninterrupted translations end alike.
+- **Raise the version** when an earlier release's checkpoint would be read
+  wrong or no longer fit: a changed field, hash, or meaning of one. The
+  test that continues from
+  [`checkpoint-v1.json`](./packages/core/tests/fixtures/checkpoint-v1.json)
+  fails then. Save the file again under the new version, never to make
+  the test pass under the old one.
 
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
@@ -990,7 +1031,9 @@ sent, with inline markup masked, so a group split by
 `packGroupsIntoBatches`, the prompt ceiling or an output-exhaustion
 split (`translateBatchPerRequest` passes the map down) keeps its
 selection in every request, a corrective resend of only some of its
-segments included; `buildBatchPrompt` and `translateBatch` (so the catalog
+segments included. A host that sends the batches of one document in
+calls of its own passes the whole groups as `glossaryContext` for the
+same selection; `buildBatchPrompt` and `translateBatch` (so the catalog
 fill) treat each segment as its own message, so a catalog key's
 selection depends only on its source. `applicableBySegment` first runs
 one pass over all the units' text joined (a term found in one text is

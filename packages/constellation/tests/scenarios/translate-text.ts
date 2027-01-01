@@ -898,7 +898,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       const wrong = await translate("{", { on: off, as: `cst_${"b".repeat(43)}` });
       expect(wrong.status).toBe(401);
       expect(wrong.record).not.toHaveProperty("translation");
-      const bundle = new Request(`${ORIGIN}/glossaries/bookshop/default.json`, { headers: { authorization: `Bearer ${readerKey}` } });
+      const bundle = new Request(`${ORIGIN}/api/v1/glossaries/bookshop/default`, { headers: { authorization: `Bearer ${readerKey}` } });
       expect((await off.fetch(bundle)).status).toBe(200);
       expect(() => build({ models: undefined })).toThrow("translator needs models");
     });
@@ -943,7 +943,9 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       };
       const bundle = async () => {
         const headers = { authorization: `Bearer ${readerKey}` };
-        return (await (await app.fetch(new Request(`${ORIGIN}/glossaries/calm/default.json`, { headers }))).json()) as { locales: unknown };
+        return (await (await app.fetch(new Request(`${ORIGIN}/api/v1/glossaries/calm/default`, { headers }))).json()) as {
+          locales: unknown;
+        };
       };
       await publish(project("calm", ["fr-FR"]), term("calm-fr", at("calm", "fr-FR"), "Tea", "Infusion"));
       const before = await bundle();

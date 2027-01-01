@@ -1,0 +1,54 @@
+---
+// Kumo components without a client directive: drawn on the server, no JavaScript sent.
+import { Badge, Banner, Button, Empty, Input, Table, Text } from "@cloudflare/kumo";
+
+import { SampleSidebar } from "../components/SampleSidebar";
+import Page from "../layouts/Page.astro";
+
+const terms = [
+  { source: "shopping basket", target: "cesto de compras", state: "Published" },
+  { source: "gift card", target: "cartão-presente", state: "Draft" },
+  { source: "checkout", target: "finalizar compra", state: "Published" },
+];
+---
+
+<Page title="Sample page">
+  <div class="flex flex-col md:flex-row">
+    <SampleSidebar />
+    <main class="flex min-w-0 flex-1 flex-col gap-4 p-4">
+      <Text variant="heading1" as="h1">Sample page</Text>
+      <Banner variant="default" title="Made-up data" description="Nothing on this page is saved." />
+      <div class="flex flex-wrap items-center gap-2">
+        <Button variant="primary">Publish</Button>
+        <Button variant="secondary">Discard</Button>
+        <Badge variant="neutral">3 terms</Badge>
+        {/* Kumo's `warning` and `green` badges and `alert` banner fail contrast in light mode. */}
+        <Badge variant="outline">1 draft</Badge>
+      </div>
+      <Input label="Filter terms" placeholder="gift card" />
+      <div class="overflow-x-auto rounded-lg bg-kumo-base" role="region" aria-label="Terms" tabindex="0">
+        <Table>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>English</Table.Head>
+              <Table.Head>Portuguese</Table.Head>
+              <Table.Head>State</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {terms.map((term) => (
+              <Table.Row>
+                <Table.Cell>{term.source}</Table.Cell>
+                <Table.Cell>
+                  <span lang="pt">{term.target}</span>
+                </Table.Cell>
+                <Table.Cell>{term.state}</Table.Cell>
+              </Table.Row>
+            ))}
+          </Table.Body>
+        </Table>
+      </div>
+      <Empty title="No style rules yet" description="Style rules for this made-up project would be listed here." />
+    </main>
+  </div>
+</Page>

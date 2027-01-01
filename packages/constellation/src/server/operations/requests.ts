@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { ID } from "../parse.js";
 import { defineOperation, errorAnswer } from "./operation.js";
 
 const entry = z.looseObject({ kind: z.string(), value: z.looseObject({}) });
@@ -46,7 +47,7 @@ export const requestOperations = [
     id: "withdrawServiceAccountRequest",
     method: "POST",
     path: "/api/v1/requests/{id}/withdraw",
-    params: { id: /[A-Za-z0-9-]+/ },
+    params: { id: ID },
     summary: "Withdraw a request of the service account",
     audience: "undocumented",
     signIn: "serviceAccount",
