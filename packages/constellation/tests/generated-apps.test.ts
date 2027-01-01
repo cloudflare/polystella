@@ -2,6 +2,7 @@
 // `wrangler dev`, with fake providers and no connection beyond this machine. Needs the built packages.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -146,12 +147,51 @@ async function translate(url: string, key: string, content: string) {
 const bundle = (url: string, key: string) =>
   fetch(`${url}/api/v1/glossaries/bookshop/default`, { headers: { authorization: `Bearer ${key}` } });
 
+/** Sends only the given headers, as curl does. Node's own fetch adds some of a browser's, which static assets on Workers look at. */
+function curl(url: string, method = "GET", headers: Record<string, string> = {}) {
+  return new Promise<{ status: number | undefined; type: string | undefined; allow: string | undefined; body: string }>((done, fail) => {
+    const sent = request(url, { method, headers: { accept: "*/*", ...headers } }, (response) => {
+      const { statusCode: status, headers: got } = response;
+      let body = "";
+      response.setEncoding("utf8").on("data", (text: string) => (body += text));
+      response.on("end", () => done({ status, type: got["content-type"], allow: got.allow, body }));
+    });
+    sent.on("error", fail).end();
+  });
+}
+
+/** What the files next to the app must not change: an address the API doesn't have is a 404 and never the web app's page. */
+async function checkAddresses(url: string, key: string): Promise<void> {
+  const authorization = `Bearer ${key}`;
+  const address = `${url}/api/v1/glossaries/bookshop/default`;
+  for (const path of ["/glossaries/bookshop/default.json", "/glossaries/bookshop/default@1.json", "/api/nope", "/%61pi/v1/openapi.json"]) {
+    for (const headers of [{}, { authorization }] as Record<string, string>[]) {
+      const answer = await curl(`${url}${path}`, "GET", headers);
+      expect(answer, path).toMatchObject({ status: 404, body: expect.stringContaining('"error":"Not found"') as string });
+    }
+  }
+  expect(await curl(`${address}/releases/1`, "GET", { authorization })).toMatchObject({ status: 200 });
+  expect(await curl(address, "HEAD", { authorization })).toMatchObject({ status: 200, type: "application/json; charset=utf-8", body: "" });
+  expect(await curl(address, "DELETE")).toMatchObject({ status: 405, allow: "GET, HEAD" });
+  const browser = { accept: "text/html,*/*;q=0.8", "sec-fetch-mode": "navigate" };
+  for (const headers of [{}, browser] as Record<string, string>[]) {
+    expect(await curl(`${url}/`, "GET", headers)).toMatchObject({ status: 200, body: expect.stringContaining("Constellation") as string });
+    expect(await curl(`${url}/some/page`, "GET", headers)).toMatchObject({ status: 404 });
+  }
+}
+
 it("would notice a connection beyond this machine", () => {
   const result = spawnSync(process.execPath, ["-e", 'fetch("http://example.invalid").catch(() => {})'], {
     env: { PATH: process.env.PATH ?? "", NODE_OPTIONS },
     encoding: "utf8",
   });
   expect(result.stderr).toContain("REMOTE CALL example.invalid");
+});
+
+it("shows nothing of Hono in the types it ships", () => {
+  const types = readdirSync(join(PACKAGE, "dist"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".d.ts"));
+  expect(types.length).toBeGreaterThan(50);
+  expect(types.filter((file) => /hono/i.test(readFileSync(join(PACKAGE, "dist", file), "utf8")))).toEqual([]);
 });
 
 // The workspace's type checks skip template/, so this is what proves the apps `init` writes compile against the built package.
@@ -238,6 +278,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     const { url, output } = await run({ ANTHROPIC_API_KEY: ANTHROPIC_KEY });
     expect((await fetch(`${url}/ready`)).status).toBe(200);
     expect(await (await bundle(url, key)).text()).toContain("Panier");
+    await checkAddresses(url, key);
     expect(await translate(url, key, "Your basket is empty.")).toMatchObject({ status: 501, answer: { code: "TRANSLATION_OFF" } });
     await expect.poll(output).toContain("Translation is off. Set AI_PROVIDER");
     expect(output()).not.toContain(ANTHROPIC_KEY);
@@ -520,6 +561,7 @@ describe("the generated Workers app, in workerd", () => {
     const key = await seed(send(off.url));
     expect((await fetch(`${off.url}/ready`)).status).toBe(200);
     expect(await (await bundle(off.url, key)).text()).toContain("Panier");
+    await checkAddresses(off.url, key);
     expect(await translate(off.url, key, "Your basket is empty.")).toMatchObject({ status: 501, answer: { code: "TRANSLATION_OFF" } });
     expect(off.output()).not.toContain("REMOTE CALL");
     await stopAll();

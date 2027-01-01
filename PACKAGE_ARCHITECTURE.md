@@ -229,11 +229,13 @@ API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
-Health, readiness, glossary downloads and rule overrides are defined as
+One list of routes says for each its method, path, who may call it and what runs;
+Hono finds the route of a request in
+[`server/routing.ts`](./packages/constellation/src/server/routing.ts), the only
+file that imports it. Health, readiness, glossary downloads and rule overrides are
 operations in
-[`server/operations/`](./packages/constellation/src/server/operations/): each
-holds its path, who may call it, its answers as `zod` schemas and its handler.
-`handler.ts` answers every other route itself.
+[`server/operations/`](./packages/constellation/src/server/operations/), which add
+their answers as `zod` schemas. `handler.ts` defines the other routes.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document of the machine API: the translation request and answer schemas
 come from those `zod` schemas, and the bundle, error, health and readiness ones

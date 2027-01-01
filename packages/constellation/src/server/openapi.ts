@@ -94,6 +94,8 @@ const DESCRIPTION = `Translate content with a team's published glossaries, and f
 
 **Request IDs.** Every answer from the app has an \`X-Request-Id\` header, and every JSON error from it has the same value as \`requestId\`. An unexpected error answers \`500\` with \`error\` and \`requestId\`. A server or proxy in front of the app can answer on its own, without either.
 
+**Addresses.** An address the app doesn't have answers \`404\`, and one that takes another method \`405\` with \`Allow\`, both before sign-in. \`HEAD\` works wherever \`GET\` does.
+
 **Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with \`UNKNOWN_OPTION\`. The keys inside \`content\` and \`context.hints\` are yours.
 
 **Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer \`200\` with some texts in their original words, or left out of a catalog, so check \`status\` for each locale before you publish its \`content\`.

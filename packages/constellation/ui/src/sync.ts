@@ -23,9 +23,14 @@ export class HttpError extends Error {
   }
 }
 
+// The server and this page differ, or something in between refuses it. Nobody can tell which, so this only says what can help.
+const WRONG_METHOD =
+  "Constellation didn't accept this request. If it was just updated, reloading this page can help. Copy any text you haven't saved first.";
+
 async function errorOf(response: Response): Promise<HttpError> {
   const body = (await response.json().catch(() => null)) as Partial<EntriesAnswer & { error: unknown; code: unknown }> | null;
-  const message = typeof body?.error === "string" ? body.error : `${response.status} ${response.statusText}`;
+  const said = typeof body?.error === "string" ? body.error : `${response.status} ${response.statusText}`;
+  const message = response.status === 405 ? WRONG_METHOD : said;
   const now = body?.drafts && body.gone ? (body as EntriesAnswer) : undefined;
   return new HttpError(message, response.status, now, typeof body?.code === "string" ? body.code : undefined);
 }

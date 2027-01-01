@@ -56,7 +56,13 @@ const main = await listen();
 function call(path: string, init: { method?: string; headers?: Record<string, string>; body?: string; port?: number } = {}) {
   return new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((done, fail) => {
     const req = request(
-      { host: "127.0.0.1", port: init.port ?? main, path, method: init.method ?? "GET", headers: init.headers },
+      {
+        host: "127.0.0.1",
+        port: init.port ?? main,
+        path,
+        method: init.method ?? "GET",
+        headers: init.headers,
+      },
       (res) => {
         let body = "";
         res.setEncoding("utf8");
@@ -70,8 +76,8 @@ function call(path: string, init: { method?: string; headers?: Record<string, st
 }
 
 describe("nodeHandler", () => {
-  it("serves index.html at / and for deep links, uncached and unframeable", async () => {
-    for (const path of ["/", "/some/deep/link", "/index.html"]) {
+  it("serves index.html at /, uncached and unframeable", async () => {
+    for (const path of ["/", "/?from=mail", "/index.html"]) {
       const res = await call(path);
       expect(res.status, path).toBe(200);
       expect(res.body).toContain("<title>Constellation</title>");
@@ -79,6 +85,25 @@ describe("nodeHandler", () => {
       expect(res.headers["cache-control"]).toBe("no-cache");
       expect(res.headers["x-frame-options"]).toBe("DENY");
       expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    }
+  });
+
+  it("404s an address there is nothing at, also for a browser that opens it as a page", async () => {
+    for (const path of [
+      "/some/page",
+      "/glossaries/bookshop/default.json",
+      "/reference/no/such/page",
+      "/%61pi/v1/openapi.json",
+      "/%",
+      "/%00",
+    ]) {
+      for (const accept of ["text/html,*/*;q=0.8", "*/*"]) {
+        for (const method of ["GET", "HEAD"]) {
+          const res = await call(path, { method, headers: { accept } });
+          expect(res.status, `${method} ${path}`).toBe(404);
+          expect(res.body, path).toBe(method === "HEAD" ? "" : '{"error":"Not found"}');
+        }
+      }
     }
   });
 
@@ -106,7 +131,6 @@ describe("nodeHandler", () => {
       ["/reference/", "Reference"],
       ["/reference/translate/", "Translate"],
       ["/reference/translate", "Translate"],
-      ["/reference/no/such/page", "Constellation"],
     ] as const) {
       const res = await call(path);
       expect(res.body, path).toContain(`<title>${title}</title>`);
@@ -147,9 +171,7 @@ describe("nodeHandler", () => {
       expect(res.status, path).toBe(404);
       expect(res.body, path).not.toContain("<title>");
     }
-    for (const path of ["/", "/references", "/some/reference"]) {
-      expect((await call(path, { port })).body, path).toContain("<title>Constellation</title>");
-    }
+    expect((await call("/", { port })).body).toContain("<title>Constellation</title>");
   });
 
   it("answers HEAD on reference paths with the headers of GET and no body", async () => {
@@ -168,19 +190,17 @@ describe("nodeHandler", () => {
     expect(off.status).toBe(404);
   });
 
-  it("falls back to the app for a reference folder without index.html, but not in a folder of hashed files", async () => {
-    expect((await call("/reference/empty/")).body).toContain("<title>Constellation</title>");
-    for (const path of ["/reference/_astro/", "/reference/_nimbus/"]) {
+  it("404s a folder without index.html", async () => {
+    for (const path of ["/assets/", "/reference/empty/", "/reference/_astro/", "/reference/_nimbus/"]) {
       expect((await call(path)).status, path).toBe(404);
     }
   });
 
-  it("serves a web app folder without a reference as the app, or 404s it when the reference is off", async () => {
+  it("404s the reference of a web app folder without one", async () => {
     const on = await listen({ ui: bare });
     const off = await listen({ ui: bare, reference: false });
     for (const path of ["/reference/", "/reference/translate/"]) {
-      expect((await call(path, { port: on })).body, path).toContain("<title>Bare</title>");
-      expect((await call(path, { port: off })).status, path).toBe(404);
+      for (const port of [on, off]) expect((await call(path, { port })).status, path).toBe(404);
     }
     for (const port of [on, off]) {
       expect((await call("/reference", { port })).status).toBe(port === on ? 307 : 404);
@@ -480,8 +500,7 @@ describe("nodeHandler", () => {
     const port = await listen({ app: stub });
     expect((await call("/api//evil.example/x", { port })).status).toBe(200);
     expect(seen).toEqual([`${ORIGIN}/api//evil.example/x`]);
-    const page = await call("//evil.example/x", { port });
-    expect(page.body).toContain("<title>Constellation</title>");
+    expect((await call("//evil.example/x", { port })).status).toBe(404);
     expect(seen).toHaveLength(1);
   });
 

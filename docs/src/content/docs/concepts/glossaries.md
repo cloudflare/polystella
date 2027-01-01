@@ -110,7 +110,7 @@ redirects.
 export default {
   glossary: {
     bundle: {
-      url: "https://constellation.example.com/glossaries/bookshop/help@12.json",
+      url: "https://constellation.example.com/api/v1/glossaries/bookshop/help/releases/12",
       headers: {
         "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
         "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,

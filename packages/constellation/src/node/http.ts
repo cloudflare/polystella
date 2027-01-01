@@ -133,7 +133,7 @@ export function nodeHandler({
       return undefined;
     }
     const path = resolve(root, `.${decoded}`);
-    return !decoded.includes("\0") && path.startsWith(root + sep) ? path : undefined;
+    return !decoded.includes("\0") && `${path}${sep}`.startsWith(root + sep) ? path : undefined;
   }
 
   /** The file at `path`: the file itself, or a folder's index.html. */
@@ -145,7 +145,7 @@ export function nodeHandler({
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { pathname, search } = urlOf(req, origin);
-    if (pathname.startsWith("/api/") || pathname.startsWith("/glossaries/") || pathname === "/health" || pathname === "/ready") {
+    if (pathname.startsWith("/api/") || pathname === "/health" || pathname === "/ready") {
       const caller = new AbortController();
       res.once("close", () => {
         if (!res.writableFinished) caller.abort();
@@ -162,10 +162,9 @@ export function nodeHandler({
       res.writeHead(307, { location: `/reference/${search}` });
       return void res.end();
     }
-    // Hashed names never change. These folders hold no pages, so a missing file is a 404 and not the app.
+    // Hashed names never change.
     const hashed = pathname.startsWith("/assets/") || pathname.startsWith("/reference/_astro/");
-    const asset = hashed || pathname.startsWith("/reference/_nimbus/");
-    const file = (path === undefined ? undefined : await fileAt(path)) ?? (asset ? undefined : await fileAt(join(root, "index.html")));
+    const file = path === undefined ? undefined : await fileAt(path);
     if (file === undefined) return sendError(res, 404, "Not found");
     // A folder can have other names, such as a short one on Windows, so ask the disk where the file really is.
     if (!reference && within(await realpath(file), await realpath(referenceRoot).catch(() => referenceRoot))) {

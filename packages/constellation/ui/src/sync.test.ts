@@ -767,6 +767,55 @@ describe("asking a question", () => {
   });
 });
 
+describe("a method the server doesn't take", () => {
+  const html = () => new Response("<h1>405</h1>", { status: 405, statusText: "Method Not Allowed" });
+  const answers = [failure(405, "Method not allowed"), html()];
+  const offersReload = expect.stringMatching(/reloading this page can help.*haven't saved/) as string;
+
+  it("offers a reload without saying why, for a question, a read and the first load", async () => {
+    for (const ask of ["ask", "read", "aside"] as const) {
+      const { server, sync } = await setup();
+      const asking = sync[ask]("/api/drafts", {}).catch((e: unknown) => e);
+      await server.answer(html());
+      expect(await asking, ask).toMatchObject({ message: offersReload, status: 405 });
+      expect(String(await asking), ask).not.toMatch(/being updated|from before/);
+    }
+    const { server, sync, errors } = await setup();
+    const loading = sync.load();
+    await server.answer(failure(405, "Method not allowed"));
+    expect(await loading).toBe(false);
+    expect(errors).toEqual([offersReload]);
+  });
+
+  it("sends a refused save only once, says it isn't saved and still sends the later ones", async () => {
+    for (const answer of answers) {
+      const { server, sync, errors } = await setup();
+      const refused = sync.save(saveRule("a"));
+      const later = sync.save(saveRule("b"));
+      await server.answer(answer);
+      // False keeps the form open with what the person typed.
+      expect(await refused).toBe(false);
+      await server.answer(saved("b"));
+      expect(await later).toBe(true);
+      await server.reload(state("b"));
+      expect(server.calls.filter((call) => call.startsWith("POST"))).toEqual(["POST /api/drafts", "POST /api/drafts"]);
+      expect(server.bodies.filter((body) => JSON.stringify(body)?.includes('"id":"a"'))).toHaveLength(1);
+      expect(errors).toEqual([offersReload]);
+      expect(sync.pending()).toBe(false);
+    }
+  });
+
+  it("sends a refused write only once", async () => {
+    const { server, sync, errors } = await setup();
+    const writing = sync.write("/api/people", {});
+    await server.answer(html());
+    expect(await writing).toBeNull();
+    await server.reload(state());
+    expect(server.calls).toEqual(["POST /api/people", "GET /api/overview"]);
+    expect(errors).toEqual([offersReload]);
+  });
+});
+
 describe("reloading", () => {
   it("gives the very same state when nothing is new, so nothing is worked out again", async () => {
     const { server, sync, shown } = await setup(state("a"));
