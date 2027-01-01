@@ -1,4 +1,5 @@
 import { Validator } from "@seriousme/openapi-schema-validator";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
@@ -154,12 +155,12 @@ describe("the workspace document", () => {
       const content = get.responses["200"]?.content;
       const file = content?.["*/*"];
       if (file) {
-        expect(typeof file.example, path).toBe("string");
+        expect(new Ajv2020({ strict: false }).validate(file.schema, file.example), path).toBe(true);
         continue;
       }
       const example = content?.["application/json"]?.example;
       expect(example, path).toBeDefined();
-      const sent = new Request(`https://constellation.test${path.replace(/\{\w+\}/g, "x")}`);
+      const sent = new Request(`https://constellation.test${path.replace("{ref}", "term:t2").replace(/\{\w+\}/g, "x")}`);
       const answer = Response.json(example, { headers: { "x-request-id": "any" } });
       expect(await problemsOf(sent, answer), path).toEqual([]);
       // Or a path the checker doesn't match would pass whatever it answered.

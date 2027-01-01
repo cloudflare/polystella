@@ -113,6 +113,8 @@ const SIGNED_IN: Row[] = [
   { path: "/api/service-accounts/abc/credentials/def/revoke", route: CREDENTIAL_ROUTE, POST: NO_ACCOUNT, noGrants: { POST: ADMINS_ONLY } },
 ];
 
+const OVERVIEW_ROW = SIGNED_IN.find((row) => row.path === "/api/overview") as Row;
+
 /** Service account routes: what an account gets, by key or linked identity. Everyone else gets 401. */
 const MACHINE: Row[] = [
   { path: "/api/v1/requests", POST: NO_ITEMS },
@@ -142,6 +144,8 @@ const ANYONE: Row[] = [
   { path: "/api/", route: "other" },
   { path: "/api/nope", route: "other" },
   { path: "/api/v1/nope", route: "other" },
+  // Pages from before an update may still ask for it.
+  { path: "/api/state", route: "other" },
   { path: "/glossaries/bookshop/default.json", route: "other" },
   // Without passkeys there are no sign-in routes.
   { path: "/api/auth/status", route: "other" },
@@ -410,7 +414,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         expect(health.line).toBe(line(HEALTHY, "/health"));
         expect(health.headers.get("x-request-id")).not.toBe("mine");
         const preflight = await h.ask(app, { method: "OPTIONS", path: "/api/overview", headers: sent });
-        expect(preflight.line).toBe(line(refusal(SIGNED_IN[1] as Row), "/api/overview"));
+        expect(preflight.line).toBe(line(refusal(OVERVIEW_ROW), "/api/overview"));
       });
 
       it("reads the authorization and sign-in headers as before", async () => {
@@ -894,7 +898,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
       });
 
       it("takes the session cookie, and no other sign-in, on workspace and service account routes", async () => {
-        const workspace = SIGNED_IN[1] as Row;
+        const workspace = OVERVIEW_ROW;
         await check(workspace, (method, actor) => answerTo("signedIn", workspace, method, actor));
         const requests = MACHINE[0] as Row;
         await check(requests, (method, actor) => answerTo("machine", requests, method, actor));

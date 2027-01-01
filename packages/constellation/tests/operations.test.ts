@@ -7,7 +7,7 @@ import type { Person } from "../src/model.js";
 import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { MAX_BODY_BYTES } from "../src/server/http.js";
-import { openapiDocument } from "../src/server/openapi.js";
+import { WORKSPACE, openapiDocument } from "../src/server/openapi.js";
 import { OPERATIONS } from "../src/server/operations/index.js";
 import { type Operation, type Route, defineOperation } from "../src/server/operations/operation.js";
 import { TRANSLATION_STATUS } from "../src/server/operations/translate.js";
@@ -420,7 +420,13 @@ describe("what operations say they answer", () => {
   it("stays a valid document with every operation, and with two methods on one path", async () => {
     const create = operationOf("createServiceAccountRequest");
     const list = { ...create, id: "listRequests", method: "GET", body: undefined } as Operation;
-    const document = openapiDocument([...OPERATIONS, list]);
+    // Both documents' ways to sign in, since this one lists the operations of both.
+    const securitySchemes = { ...openapi.components.securitySchemes, ...WORKSPACE.securitySchemes };
+    const document = openapiDocument([...OPERATIONS, list], { ...WORKSPACE, securitySchemes });
+    const named = Object.values(document.paths).flatMap((methods) =>
+      Object.values(methods as Record<string, { security: object[] }>).flatMap(({ security }) => security.flatMap(Object.keys)),
+    );
+    expect(Object.keys(securitySchemes)).toEqual(expect.arrayContaining(named));
     expect(Object.keys(document.paths["/api/v1/requests"] ?? {})).toEqual(["post", "get"]);
     const validator = new Validator();
     expect(await validator.validate(structuredClone(document))).toEqual({ valid: true });

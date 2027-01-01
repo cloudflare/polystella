@@ -13,7 +13,7 @@ interface Response_ {
 }
 interface Operation {
   requestBody?: { content: { "application/json": { schema: object } } };
-  parameters?: { name: string; in: string; schema: object }[];
+  parameters?: { name: string; in: string; schema: { pattern?: string } }[];
   responses: Record<string, Response_ | undefined>;
 }
 interface Document {
@@ -38,7 +38,7 @@ export function closed(node: unknown): unknown {
 
 const PATHS = DOCUMENTS.flatMap((document) =>
   Object.entries(document.paths).map(([template, operations]) => ({
-    pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`),
+    pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{(\w+)\}/g, "(?<$1>[^/]+)")}$`),
     operations,
     document,
     closedSchemas: closed(document.components.schemas),
@@ -56,11 +56,26 @@ function mismatch(schema: object, value: unknown, schemas: unknown, kind: string
   return validate(value) ? [] : [`${ajv.errorsText(validate.errors)} in ${JSON.stringify(value)?.slice(0, 1_000)}`];
 }
 
+/** Whether a path's names are ones its parameters allow, which `discard` isn't for a draft's ref. */
+function fits({ pattern, operations }: (typeof PATHS)[number], pathname: string): boolean {
+  const found = pattern.exec(pathname);
+  if (!found) return false;
+  const parameters = Object.values(operations).flatMap((operation) => operation?.parameters ?? []);
+  return Object.entries(found.groups ?? {}).every(([name, sent]) => {
+    const allowed = parameters.find((parameter) => parameter.in === "path" && parameter.name === name)?.schema.pattern;
+    try {
+      return new RegExp(allowed ?? "").test(decodeURIComponent(sent));
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** The path a request is for in either document, and its operation there. */
 function documented(request: Request, paths = PATHS) {
   const { pathname } = new URL(request.url);
   const method = request.method.toLowerCase();
-  const path = paths.find(({ pattern, operations }) => pattern.test(pathname) && operations[method]);
+  const path = paths.find((path) => path.operations[method] && fits(path, pathname));
   const operation = path?.operations[method];
   return path && operation ? { ...path, operation } : undefined;
 }
@@ -69,9 +84,8 @@ function documented(request: Request, paths = PATHS) {
 export async function problemsOf(sent: Request, response: Response, paths = PATHS): Promise<string[]> {
   const { pathname } = new URL(sent.url);
   const found = documented(sent, paths);
-  // Routes the documents leave out, and HEAD. A 405 says that no route took the method, as for GET /api/drafts/discard,
-  // which only looks like a draft's address.
-  if (!found || response.status === 405) return [];
+  // Routes the documents leave out, and HEAD.
+  if (!found) return [];
   const { operation, document, closedSchemas } = found;
   const where = `${sent.method} ${pathname} answered ${response.status}`;
   const declared = operation.responses[response.status];
