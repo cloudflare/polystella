@@ -182,7 +182,7 @@ function readData(format: DataFormat, content: unknown, { fields, hints, limits 
   return { texts, definitions: NO_DEFINITIONS, write: dataWriter(adapter, parsed, { texts, select, isJson: format === "json" }) };
 }
 
-function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hints, locales }: ReadSettings): ReadTexts {
+function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hints, limits, locales }: ReadSettings): ReadTexts {
   const source = requireText(content, format);
   // Core counts positions without a byte order mark.
   const mark = source.startsWith("\uFEFF") ? "\uFEFF" : "";
@@ -191,6 +191,7 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hi
   const sourcePath = `content.${format}`;
   const parsed = markdownAdapter.parse(text, sourcePath);
   const keys = [...new Set(fields.map((field) => String(parsePath(field).segments[0])))];
+  const data = keys.length > 0 ? readFrontMatter(parsed.children.find((child) => child.type === "yaml")?.value ?? "", keys, limits) : {};
   const segments = markdownAdapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
   const isBody = ({ id }: Segment): boolean => id.startsWith("body:");
   // Only what the model sees: a text that fails keeps the words and links of `text`.
@@ -200,7 +201,6 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hi
       ? segments.filter(isBody)
       : markdownAdapter.extractSegments(markdownAdapter.parse(full, sourcePath), full, { sourcePath, translatableKeys: {} });
   const body = sentBody.map((segment): SourceText => ({ ...segment, name: segment.id }));
-  const data = keys.length > 0 ? readFrontMatter(parsed.children.find((child) => child.type === "yaml")?.value ?? "", keys) : {};
   // Core lists the same texts in the same order, but its ids don't quote a key such as "a.b", as a path must.
   const names = keys.flatMap((key) => expandPath(`[${JSON.stringify(key)}].**`, data)).filter((path) => textAt(data, path) !== "");
   const ids = segments.filter((segment) => !isBody(segment)).map(({ id }) => id);
@@ -225,7 +225,7 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hi
 }
 
 /** Core reads a text or a list of texts from a front matter field, and skips anything nested without a word. */
-function readFrontMatter(block: string, keys: string[]): Record<string, unknown> {
+function readFrontMatter(block: string, keys: string[], limits: TranslationLimits): Record<string, unknown> {
   const data = yamlAdapter.parse(block);
   if (!isObject(data)) return {};
   const values = keys.map((key) => (Object.hasOwn(data, key) ? data[key] : undefined));
@@ -235,6 +235,7 @@ function readFrontMatter(block: string, keys: string[]): Record<string, unknown>
     if ((Array.isArray(value) ? value : [value]).some((item) => typeof item === "object" && item !== null))
       refuseField(`The front matter field ${cut(keys[i] ?? "")} holds nested values, and only a text or a list of texts can be translated`);
   }
+  checkData(Object.fromEntries(keys.flatMap((key) => (Object.hasOwn(data, key) ? [[key, data[key]]] : []))), limits);
   return data;
 }
 

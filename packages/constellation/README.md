@@ -601,7 +601,7 @@ createConstellation({
 | `locales`       | 30          | Target locales.                                                                                                                                                                                              |
 | `inputTokens`   | 250,000     | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
 | `bytes`         | 250,000     | The body of the request. At most 16 MB.                                                                                                                                                                      |
-| `values`        | 25,000      | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                                                   |
+| `values`        | 25,000      | Everything in JSON, YAML, TOML, a catalog or selected front matter fields: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                     |
 | `depth`         | 32          | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                                                       |
 | `replayMs`      | 3,600,000   | Milliseconds an answer is kept to [repeat it](#repeating-a-request), from when the request finished. From 1 hour, the default, to 30 days (2,592,000,000).                                                   |
 | `replayBytes`   | 100,000,000 | Bytes of all kept answers together, for the whole installation. One that finds no room can't be [repeated](#repeating-a-request).                                                                            |
@@ -622,7 +622,7 @@ Apart from `replayBytes`, these are limits of one request. How many requests an 
 | :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
 | Markdown and MDX                                          | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together.     |
 | Markers of lists, quotes and footnotes                    | 32 at the start of one line                                                                                                                  |
-| Keys in JSON, YAML, TOML or a catalog                     | 2,000,000 characters. A key counts again for every text below it.                                                                            |
+| Keys in JSON, YAML, TOML, a catalog or front matter       | 2,000,000 characters. A key counts again for every text below it. In front matter, only selected fields count.                               |
 | Names of the texts, such as a key with all keys above it  | 500,000 characters in all, counted once for each target locale, because each locale's errors repeat them. Only the texts to translate count. |
 | Fields saved for a content source, or sent with a request | 50                                                                                                                                           |
 
