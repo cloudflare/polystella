@@ -76,8 +76,8 @@ export interface SavedCapacity {
   /** The calls of the last minute. By model, so they count in whatever pool it is in now. */
   started: [model: string, calls: StartedCalls[]][];
   /**
-   * The last pool of every model that ever got a call, for one that isn't in exactly one later on. It stays when nothing of the model
-   * counts any more: a provider's wait can be reported after the permit is over.
+   * Where the calls of every model count that is or was in a pool. Several for one that was taken out of a pool that is split now. It
+   * stays when nothing of the model counts any more: a provider's wait can be reported after the permit is over.
    */
   pools: [model: string, pool: string][];
   turns: [who: string, turn: number][];
@@ -109,13 +109,26 @@ const isCurrent = (state: unknown): state is SavedCapacity =>
 const isTime = (value: unknown): value is number => Number.isFinite(value);
 const isWait = (entry: unknown): entry is [string, number] => Array.isArray(entry) && typeof entry[0] === "string" && isTime(entry[1]);
 
+/** A model in exactly one pool counts there. Any other one goes on where it counted before the deploy. */
+function poolsNow(before: SavedCapacity["pools"], { limits, models, poolOf }: CheckedLimits): SavedCapacity["pools"] {
+  // Nobody says when a pool gets another name. So it goes on under its own, and wherever the models are that counted in it.
+  const goesOnIn = (pool: string): string[] => {
+    const now = before.flatMap(([model, last]) => (last === pool ? (poolOf(model) ?? []) : []));
+    return now.length === 0 || Object.hasOwn(limits.pools, pool) ? [pool, ...now] : now;
+  };
+  return [...new Set([...before.map(([model]) => model), ...models])].flatMap((model) => {
+    const pool = poolOf(model);
+    const last = before.flatMap(([name, pool]) => (name === model ? goesOnIn(pool) : []));
+    return [...new Set(pool === undefined ? last : [pool])].map((name): [string, string] => [model, name]);
+  });
+}
+
 /** Every decision about capacity, as plain state and explicit times. It saves nothing itself: `CapacityCoordinator` does, before it answers. */
 export class CapacityDecisions {
   readonly #limits: CapacityLimits;
   readonly #poolOf: (model: string) => string;
-  /** The same, but the last pool it was in while there are no pools: they can come back without the model. */
-  readonly #lastPoolOf: (model: string) => string;
-  readonly #lastPools: Map<string, string>;
+  readonly #countsIn: (model: string, pool: string) => boolean;
+  readonly #pools: SavedCapacity["pools"];
   readonly #problemWith: CheckedLimits["problemWith"];
   #pausedAt: number | undefined;
   /** Nothing is granted before this. */
@@ -136,11 +149,17 @@ export class CapacityDecisions {
   #offered: HeldPermit[] = [];
   #answers: (() => void)[] = [];
 
-  constructor({ limits, poolOf, problemWith }: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
+  constructor(checked: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
+    const { limits, poolOf, problemWith } = checked;
     this.#limits = limits;
-    this.#lastPools = new Map(isCurrent(state) ? state.pools : []);
-    this.#lastPoolOf = (model) => poolOf(model) ?? this.#lastPools.get(model) ?? model;
-    this.#poolOf = Object.keys(limits.pools).length === 0 ? (model) => model : this.#lastPoolOf;
+    const before = isCurrent(state) ? state.pools : [];
+    this.#pools = poolsNow(before, checked);
+    // The next deploy has to know these pools, also when nobody asks for a call until then.
+    this.#isChanged = JSON.stringify(before) !== JSON.stringify(this.#pools);
+    const hasPools = Object.keys(limits.pools).length > 0;
+    const poolsOf = Map.groupBy(hasPools ? this.#pools : [], ([model]) => model);
+    this.#poolOf = (model) => poolOf(model) ?? model;
+    this.#countsIn = (model, pool) => poolsOf.get(model)?.some(([, name]) => name === pool) ?? model === pool;
     this.#problemWith = problemWith;
     if (state === undefined) return;
     if (isCurrent(state)) {
@@ -154,8 +173,6 @@ export class CapacityDecisions {
       this.#lastGrantAt = state.lastGrantAt;
       this.#blocked = state.blocked;
       this.#background = new Map(waiting);
-      // The next deploy has to know these pools, also when nobody asks for a call until then.
-      this.#isChanged = state.pools.some(([model, pool]) => this.#lastPoolOf(model) !== pool);
       this.#expire(now);
       // The limits may be others than when this was saved.
       const offered = [...this.#permits.values()].flatMap(({ offeredTo }) => offeredTo ?? []);
@@ -246,7 +263,7 @@ export class CapacityDecisions {
     if (never) return never;
     const pool = this.#poolOf(model);
     const others = this.#holding((other) => other !== permit);
-    const othersInPool = this.#holding((other) => other !== permit && this.#poolOf(other.model) === pool);
+    const othersInPool = this.#holding((other) => other !== permit && this.#countsIn(other.model, pool));
     // Its slot can be one too many since the limits changed.
     if (!this.#fits(this.#limits.slots, others, kind, 1) || !this.#fits(this.#limits.pools[pool]?.callsAtOnce, othersInPool, kind, 1))
       return { granted: false, reason: "busy" };
@@ -315,8 +332,6 @@ export class CapacityDecisions {
     this.#isChanged = false;
     this.#changedWaiting = new Set();
     const permits = [...this.#permits.values()];
-    for (const model of [...this.#started.keys(), ...this.#providerWaits.keys(), ...permits.map(({ model }) => model)])
-      this.#lastPools.set(model, this.#lastPoolOf(model));
     return {
       waiting,
       state: {
@@ -328,7 +343,7 @@ export class CapacityDecisions {
         lastTurn: this.#lastTurn,
         permits,
         started: [...this.#started],
-        pools: [...this.#lastPools.keys()].map((model) => [model, this.#lastPoolOf(model)]),
+        pools: this.#pools,
         turns: [...this.#turns],
         lastGrantAt: this.#lastGrantAt,
         blocked: this.#blocked,
@@ -463,7 +478,7 @@ export class CapacityDecisions {
       const model = permit?.model ?? which.model;
       const until = now + Math.min(retryAfterMs, LONGEST_PROVIDER_WAIT_MS);
       this.#providerWaits.set(model, Math.max(this.#providerWaits.get(model) ?? 0, until));
-      this.#withdrawOffers((offer) => this.#poolOf(offer.model) === this.#poolOf(model));
+      this.#withdrawOffers((offer) => this.#countsIn(model, this.#poolOf(offer.model)));
       this.#isChanged = true;
     }
     if (permit === undefined || permit.offeredTo) return undefined;
@@ -528,14 +543,14 @@ export class CapacityDecisions {
 
   #poolHasRoom(waiter: Waiter, kind: CallKind, now: number, rival?: Waiter): boolean {
     const pool = this.#poolOf(waiter.model);
-    const held = this.#holding(({ model }) => this.#poolOf(model) === pool);
+    const held = this.#holding(({ model }) => this.#countsIn(model, pool));
     const { callsAtOnce } = this.#limits.pools[pool] ?? {};
     return this.#fits(callsAtOnce, held, kind, 1, rival && 1) && this.#opensAt(waiter, kind, now, rival) === now;
   }
 
   /** Until when a provider asked any of the pool's models to wait. */
   #providerWaitOf(pool: string): number {
-    return Math.max(0, ...[...this.#providerWaits].flatMap(([model, until]) => (this.#poolOf(model) === pool ? until : [])));
+    return Math.max(0, ...[...this.#providerWaits].flatMap(([model, until]) => (this.#countsIn(model, pool) ? until : [])));
   }
 
   /** When the pool takes the call, as far as that depends on time: `now`, or the end of a wait or of a minute. Undefined: on others. */
@@ -545,8 +560,8 @@ export class CapacityDecisions {
     const start = Math.max(now, this.#closedUntil, this.#providerWaitOf(pool));
     const lastTurnOf = (kind: CallKind): number => this.#turns.get(kindName(kind, pool)) ?? 0;
     const isUsersTurn = lastTurnOf("immediate") <= lastTurnOf("background");
-    const started = [...this.#started].flatMap(([model, calls]) => (this.#poolOf(model) === pool ? calls : []));
-    const offers = [...this.#permits.values()].filter((permit) => permit.offeredTo && this.#poolOf(permit.model) === pool);
+    const started = [...this.#started].flatMap(([model, calls]) => (this.#countsIn(model, pool) ? calls : []));
+    const offers = [...this.#permits.values()].filter((permit) => permit.offeredTo && this.#countsIn(permit.model, pool));
     const counted = [
       ...started.map((calls) => ({ ...calls, endsAt: calls.at + MINUTE_MS })),
       ...offers.map(({ kind, tokens, expiresAt }) => ({ kind, requests: 1, tokens, endsAt: expiresAt })),

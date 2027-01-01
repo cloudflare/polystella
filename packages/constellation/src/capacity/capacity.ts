@@ -28,7 +28,8 @@ export interface CapacityLimits {
   permitMs: number;
   /**
    * By pool. Without any, only the slots count. As soon as there is one, each model that is called has to be in exactly one: with
-   * `{}` only the slots hold it. Keep a pool's name when you take a model out: that model's last calls count in the pool of that name.
+   * `{}` only the slots hold it. Keep a pool's name when you take models out. Under a new name their last calls still count where the
+   * others of the pool are, but are forgotten when none of those is left.
    */
   pools: Readonly<Record<string, PoolLimits>>;
 }
@@ -57,6 +58,8 @@ export interface CheckedLimits {
   limits: CapacityLimits;
   /** The pool a model's calls count in. Undefined: it isn't in exactly one. */
   poolOf(model: string): string | undefined;
+  /** Every model that is in a pool. */
+  models: string[];
   /**
    * Why no call to the model may start, for whoever runs the app. Undefined: nothing is wrong. A mistake never means "no limit", and
    * stops only the models it is about.
@@ -141,6 +144,7 @@ export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
   return {
     limits,
     poolOf: (model) => poolNames.get(model),
+    models: [...poolNames.keys()].filter((model) => typeof model === "string"),
     problemWith(model) {
       if (problem !== undefined || pools.length === 0) return problem;
       const [pool, other] = pools.filter(({ models }) => models.includes(model));

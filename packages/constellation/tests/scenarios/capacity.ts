@@ -9,6 +9,7 @@ import {
   type CapacityAnswer,
   type CapacityLimits,
   type Permit,
+  type PoolLimits,
   checkLimits,
 } from "../../src/capacity/capacity.js";
 import { randomFrom } from "../fixtures.js";
@@ -936,6 +937,71 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
           await granted(user());
           expect(await user(), `saved between: ${isSavedBetween}`).toMatchObject({ granted: false, reason: "rate" });
         }
+      });
+
+      const pool = (...models: string[]) => ({ models, requestsPerMinute: 4 });
+      it.each<[string, Record<string, PoolLimits>[]]>([
+        ["another name", [{ next: pool(MODEL, OTHER_MODEL) }]],
+        ["another name without it", [{ next: pool(MODEL) }]],
+        ["another name, then without it", [{ next: pool(MODEL, OTHER_MODEL) }, { next: pool(MODEL) }]],
+        ["without it, then another name", [{ shared: pool(MODEL) }, { next: pool(MODEL) }]],
+        [
+          "three names in a row, the last without it",
+          [{ next: pool(MODEL, OTHER_MODEL) }, { third: pool(MODEL, OTHER_MODEL) }, { last: pool(MODEL) }],
+        ],
+        ["the name of another pool, which gets its own", [{ other: pool(MODEL), shared: { models: [THIRD_MODEL] } }]],
+        ["its models in a new pool and the other one", [{ next: pool(MODEL, THIRD_MODEL) }]],
+        ["no pools in between", [{}, { next: pool(MODEL) }]],
+      ])("count the last calls of one that is taken out of a pool that gets %s", async (_, deploys) => {
+        for (const isRunning of [false, true]) {
+          // The one that stays was never called before.
+          const own = { ...pool(MODEL, OTHER_MODEL), ...(isRunning ? { callsAtOnce: 4 } : {}) };
+          await begin({ pools: { shared: own, other: { models: [THIRD_MODEL] } } });
+          const calls = await permits(3, () => user({ model: OTHER_MODEL }));
+          if (!isRunning) for (const permit of calls) await world.capacity.release(permit);
+          for (const pools of deploys) {
+            await world.restart({ pools });
+            await world.capacity.status();
+          }
+          await world.capacity.release(await granted(user()));
+          expect(await user(), `running: ${isRunning}`).toEqual({ granted: false, reason: "rate", retryAfterMs: MINUTE });
+          // Nobody waits longer than the minute that was passed on.
+          await world.advance(MINUTE);
+          await permits(4, () => user());
+        }
+      });
+
+      it("count the last calls of one that is taken out in both halves of its pool, until they are over", async () => {
+        const three = [...both, THIRD_MODEL];
+        const halves = (limit: PoolLimits) => ({ left: { models: [MODEL], ...limit }, right: { models: [THIRD_MODEL], ...limit } });
+        const each = [
+          { limit: { requestsPerMinute: 4 }, no: { reason: "rate", retryAfterMs: MINUTE }, endsAfter: MINUTE },
+          { limit: { callsAtOnce: 4 }, no: { reason: "busy" }, endsAfter: PERMIT_MS },
+        ];
+        for (const { limit, no, endsAfter } of each) {
+          await begin({ slots: 20, pools: { shared: { models: three, ...limit } } });
+          await permits(4, () => user({ model: OTHER_MODEL }));
+          await world.restart({ slots: 20, pools: halves(limit) });
+          for (const model of [MODEL, THIRD_MODEL]) expect(await user({ model })).toEqual({ granted: false, ...no });
+          // A refusal takes nothing, and nobody waits longer than they want to.
+          const waiting = user({ waitMs: 10 * SECOND });
+          await world.advance(10 * SECOND);
+          expect(await waiting).toMatchObject({ granted: false, reason: no.reason });
+          expect((await world.capacity.status()).inUse).toEqual({ immediate: 4, background: 0 });
+          await world.advance(endsAfter - 10 * SECOND - 1);
+          expect(await user()).toMatchObject({ granted: false });
+          await world.advance(1);
+          for (const model of [MODEL, THIRD_MODEL]) await permits(4, () => user({ model }));
+        }
+      });
+
+      it("wait for the provider of one that was taken out, in whatever pool they are now", async () => {
+        await begin({ pools: { shared: { models: both }, [THIRD_MODEL]: {} } });
+        const late = await granted(user({ model: OTHER_MODEL }));
+        await world.restart({ pools: { next: { models: [MODEL] }, [THIRD_MODEL]: {} } });
+        await world.capacity.release(late, { retryAfterMs: MINUTE });
+        expect(await user()).toEqual({ granted: false, reason: "provider", retryAfterMs: MINUTE });
+        await granted(user({ model: THIRD_MODEL }));
       });
 
       it("wait together for the provider when one that was taken out says so after its permit is over", async () => {
