@@ -800,7 +800,7 @@ A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower ca
 ### Addresses and methods
 
 - An address the app doesn't have answers `404`, and one that takes another method `405`, which `Allow` lists. Both come before sign-in, so they say nothing about what an installation holds. Whether a project, source, draft or account exists shows only to those who may see it.
-- `HEAD` works wherever `GET` does and gets the same status and headers, but no `Content-Length`. Asking for a bundle that way doesn't count as a download.
+- `HEAD` works wherever `GET` does. The API answers it with the same status and headers, but no `Content-Length`. Asking for a bundle that way doesn't count as a download.
 - An address counts as it was sent: `/%61pi/v1/…` isn't `/api/v1/…`. A name in it, such as a project's id, is decoded once, and one that can't exist is a `404`.
 
 ### Health and readiness
