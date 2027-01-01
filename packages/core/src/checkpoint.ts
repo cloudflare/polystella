@@ -148,7 +148,7 @@ type FingerprintedOptions = Pick<
   | "maxSegmentsPerBatch"
   | "maxPromptTokens"
 > &
-  Pick<TranslateSegmentsOptions, "promptInstruction">;
+  Pick<TranslateSegmentsOptions, "promptInstruction" | "glossaryContext">;
 
 /** Runs `run` until `deadline`, with checkpoints when the caller asked for them. `hooks` replace the caller's own options then. */
 export async function withCheckpoints<T>(
@@ -340,6 +340,10 @@ async function fingerprintOf(options: FingerprintedOptions, input: unknown): Pro
     options.maxPromptTokens,
     options.messageSyntax,
     options.maxSegmentsPerBatch,
+    // Left out when it isn't set, so checkpoints saved before the option existed still fit.
+    ...(options.glossaryContext === undefined
+      ? []
+      : [options.glossaryContext.map((group) => group.map(({ id, text, markup }) => [id, text, markup]))]),
   ];
   // Key order counts too: a prompt lists the glossary's terms in their order.
   // JSON has no `Infinity`, and would write it like a limit that isn't set.

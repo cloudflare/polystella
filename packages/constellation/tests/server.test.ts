@@ -852,7 +852,7 @@ describe("server", () => {
       db,
       identity: async () => user,
       admins: [ADMIN.email],
-      snapshots: { ...snapshots, put: async (key) => (key.endsWith(".default.json") ? undefined : db.batch([competing])) },
+      snapshots: { ...snapshots, put: async (key) => void (key.endsWith(".default.json") || (await db.batch([competing]))) },
     });
     const raced = await publishAll();
     expect(raced.status).toBe(409);

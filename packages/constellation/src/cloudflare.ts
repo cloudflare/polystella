@@ -1,13 +1,14 @@
-import type { Identity, SnapshotStore } from "./server/ports.js";
+import type { Identity, JobFiles } from "./server/ports.js";
 import type { SqlDatabase, SqlRow } from "./server/sql.js";
 
 // Structural types, so the package doesn't depend on @cloudflare/workers-types.
 interface D1Answer {
+  results: unknown[];
   meta?: { size_after?: number };
 }
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
-  all(): Promise<D1Answer & { results: unknown[] }>;
+  all(): Promise<D1Answer>;
 }
 interface D1Like {
   prepare(sql: string): D1Statement;
@@ -16,6 +17,8 @@ interface D1Like {
 interface R2Like {
   put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
   get(key: string): Promise<{ text(): Promise<string> } | null>;
+  delete(keys: string[]): Promise<void>;
+  list(options: { prefix: string }): Promise<{ objects: { key: string }[] }>;
 }
 
 /** A D1 binding. D1 runs a batch as one transaction. */
@@ -35,21 +38,30 @@ export function d1(db: D1Like): SqlDatabase {
       return answer.results as SqlRow[];
     },
     async batch(statements) {
-      if (statements.length === 0) return;
+      if (statements.length === 0) return [];
       const answers = await db.batch(statements.map((s) => db.prepare(s.sql).bind(...(s.params ?? []))));
       keepSize(answers.at(-1));
+      return answers.map(({ results }) => results as SqlRow[]);
     },
     usedBytes: () => usedBytes,
   };
 }
 
 /** An R2 bucket binding. */
-export const r2 = (bucket: R2Like): SnapshotStore => ({
+export const r2 = (bucket: R2Like): JobFiles => ({
   async put(key, body) {
     await bucket.put(key, body, { httpMetadata: { contentType: "application/json" } });
   },
   async get(key) {
     return (await bucket.get(key))?.text() ?? null;
+  },
+  async deleteFolder(folder) {
+    // One list has at most the 1,000 files that one delete takes.
+    for (;;) {
+      const { objects } = await bucket.list({ prefix: `${folder}/` });
+      if (objects.length === 0) return;
+      await bucket.delete(objects.map(({ key }) => key));
+    }
   },
 });
 
