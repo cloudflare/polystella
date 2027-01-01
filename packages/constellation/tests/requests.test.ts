@@ -57,7 +57,7 @@ let reads: { queries: number; full: number; largest: number };
 /** The projects whose entries each query read, without the shared lists. */
 let projectsRead: Set<string>[];
 /** Runs once, just before the next batch is written: what someone else does between a route's reads and its write. */
-let beforeBatch: (() => Promise<void>) | undefined;
+let beforeBatch: (() => Promise<unknown>) | undefined;
 
 beforeEach(() => {
   user = ADMIN;

@@ -74,17 +74,17 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
 });
 
 describe("packages/constellation web app", () => {
-  it("never bundles zod or the translation code", async () => {
+  it("never bundles zod, the translation code or the job storage", async () => {
     const root = join(ROOT, "packages/constellation");
+    const serverOnly = (target: string): boolean =>
+      ["src/translation/", "src/jobs/"].some((folder) => target.startsWith(join(root, folder))) &&
+      target !== join(root, "src/jobs/examples.js");
     const uiFiles = (await listTypeScriptFiles(join(root, "ui/src"))).filter((file) => !file.includes(".test."));
     // The root export and parse.ts are what the app shares with the server.
     const reached = await runtimeImports([...uiFiles, join(root, "src/index.ts"), join(root, "src/server/parse.ts")]);
     const violations = [...reached].flatMap(([file, specifiers]) =>
       specifiers
-        .filter(
-          (specifier) =>
-            packageNameFromSpecifier(specifier) === "zod" || resolve(dirname(file), specifier).startsWith(join(root, "src/translation/")),
-        )
+        .filter((specifier) => packageNameFromSpecifier(specifier) === "zod" || serverOnly(resolve(dirname(file), specifier)))
         .map((specifier) => `${relative(ROOT, file)}: ${specifier}`),
     );
     expect([...reached.keys()]).toContain(join(root, "src/model.ts"));

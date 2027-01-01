@@ -93,7 +93,10 @@ describe("d1", () => {
   it("keeps the size from the last answer, and the one before when an answer has none", async () => {
     let meta: { size_after?: number } | undefined;
     const statement = { bind: () => statement, all: async () => ({ results: [], ...(meta ? { meta } : {}) }) };
-    const batch = vi.fn(async () => [{ meta: { size_after: 1 } }, { ...(meta ? { meta } : {}) }]);
+    const batch = vi.fn(async () => [
+      { results: [], meta: { size_after: 1 } },
+      { results: [], ...(meta ? { meta } : {}) },
+    ]);
     const db = d1({ prepare: () => statement, batch });
     expect(db.usedBytes?.()).toBeUndefined();
     await db.all("SELECT 1");
