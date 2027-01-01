@@ -69,7 +69,8 @@ const cookieName = (config: PasskeySignIn): string => (secure(config) ? "__Host-
 function sessionToken(config: PasskeySignIn, request: Request): string | undefined {
   const name = cookieName(config);
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, value] = part.trim().split("=", 2);
+    // HTTP allows only spaces and tabs around a cookie. The lookbehind keeps the match linear.
+    const [key, value] = part.replace(/^[ \t]+|(?<![ \t])[ \t]+$/g, "").split("=", 2);
     if (key === name && value) return value;
   }
   return undefined;

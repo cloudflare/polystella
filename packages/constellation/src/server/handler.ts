@@ -477,7 +477,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const passkeys = typeof options.identity === "function" ? null : options.identity;
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
-  const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const admins = new Set(options.admins.filter((email) => email.trim() !== "").map((email) => email.toLowerCase()));
   const isAdmin = (email: string): boolean => admins.has(email);
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
@@ -544,7 +544,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const user = await identity(request);
     // A machine acts only as its service account, on the machine paths. A person named like a service account could
     // withdraw its requests and sign its activity.
-    if (!user || !("email" in user) || isServiceAccount(user.email.toLowerCase())) throw new HttpError(401, "Sign in to use Constellation");
+    if (!user || !("email" in user) || user.email.trim() === "" || isServiceAccount(user.email.toLowerCase()))
+      throw new HttpError(401, "Sign in to use Constellation");
     const email = user.email.toLowerCase();
     let person = await loadPerson(db, email);
     if (!person) {
