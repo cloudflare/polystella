@@ -1,5 +1,6 @@
 import type { ModelPrice, ModelPriceLookup } from "../cost.js";
 import { IncompleteReplyError } from "../incomplete-reply.js";
+import { isCount } from "../is-count.js";
 import type { ProviderErrorKind } from "../provider-error.js";
 import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, type Translator } from "../translator.js";
 
@@ -283,7 +284,7 @@ function responseInfo(data: unknown): ProviderResponseInfo {
   const finishReason = property(choice, "finish_reason") ?? responsesStop;
   if (typeof finishReason === "string") info.finishReason = finishReason;
   if (typeof reasoning === "string") info.reasoningCharacters = reasoning.length;
-  const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+  const count = (value: unknown): number | undefined => (isCount(value) ? value : undefined);
   const inputTokens = count(property(usage, "prompt_tokens") ?? property(usage, "input_tokens"));
   const outputTokens = count(property(usage, "completion_tokens") ?? property(usage, "output_tokens"));
   const outputDetails = property(usage, "completion_tokens_details") ?? property(usage, "output_tokens_details");

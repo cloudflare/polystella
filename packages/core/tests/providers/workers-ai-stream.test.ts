@@ -469,6 +469,19 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
     expect(reported).toEqual([{ finishReason: "stop", inputTokens: 40, outputTokens: 7 }]);
   });
 
+  it("reports a count's valid value over a negative one in another frame, and leaves out a count that is only negative", async () => {
+    const sse = [
+      frame({ choices: [{ index: 0, delta: { content: "@@a@@\nOlá" } }], usage: { prompt_tokens: 40, completion_tokens: -1 } }),
+      frame({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: -1, completion_tokens: -1 } }),
+      DONE,
+    ].join("");
+    const { translator } = harness(DEEPSEEK, () => oneBytePerChunk(sse));
+    const { result, reported } = await translate(translator);
+
+    expect(await result).toEqual({ text: "@@a@@\nOlá" });
+    expect(reported).toStrictEqual([{ finishReason: "stop", inputTokens: 40 }]);
+  });
+
   it("keeps the usage sent with the finish reason when the stream then stays open", async () => {
     const live = liveStream();
     const { translator } = harness(DEEPSEEK, () => live.stream);

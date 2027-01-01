@@ -3,6 +3,7 @@ import pRetry, { AbortError as StopRetrying } from "p-retry";
 import type { CatalogTranslationOptions } from "./catalog/translate.js";
 import { withDeadline, type Deadline } from "./deadline.js";
 import { IncompleteReplyError, isIncompleteReplyError } from "./incomplete-reply.js";
+import { isCount } from "./is-count.js";
 import { confirmsModelUnavailable, ModelUnavailableError } from "./model-unavailable.js";
 import { providerErrorInfo, withProviderError, type ProviderErrorInfo } from "./provider-error.js";
 import { ProviderTimeoutError } from "./providers/timeout.js";
@@ -504,5 +505,4 @@ function isListOf(value: unknown, check: (item: unknown) => boolean): value is u
 }
 
 const isText = (value: unknown): value is string => typeof value === "string";
-const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const isOptional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);

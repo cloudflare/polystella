@@ -34,6 +34,49 @@ describe("addTokenUsage", () => {
     addTokenUsage(total, { inputTokens: 5 });
     expect(total).toEqual({ ...emptyTokenUsage(), calls: 3, unreportedCalls: 3 });
   });
+
+  // JavaScript translators can report any of these.
+  const invalidCounts = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, null, "5"] as number[];
+
+  it.each(invalidCounts)("counts a call with %s as input or output tokens as unreported, adding neither count", (invalid) => {
+    const total = emptyTokenUsage();
+    addTokenUsage(total, { inputTokens: invalid, outputTokens: 5, cachedInputTokens: 2, reasoningTokens: 1 });
+    addTokenUsage(total, { inputTokens: 5, outputTokens: invalid, cachedInputTokens: 2, reasoningTokens: 1 });
+    expect(total).toEqual({ ...emptyTokenUsage(), calls: 2, unreportedCalls: 2 });
+  });
+
+  it.each(invalidCounts)("counts %s as cached or reasoning tokens as 0, keeping the call reported", (invalid) => {
+    const total = emptyTokenUsage();
+    addTokenUsage(total, { inputTokens: 1_000_000, outputTokens: 10, cachedInputTokens: invalid, reasoningTokens: invalid });
+    expect(total).toEqual({ ...emptyTokenUsage(), calls: 1, inputTokens: 1_000_000, outputTokens: 10 });
+    expect(estimateCostUsd(total, { ...PRICE, cachedInputPerMillion: 0.1 })).toBe(estimateCostUsd(total, PRICE));
+  });
+
+  it("totals and costs only the calls with valid counts, and says how many had none", async () => {
+    const byModel = new Map<string, TokenUsage>();
+    const valid = { inputTokens: 1_000_000, outputTokens: 500_000 };
+    for (const info of [valid, { inputTokens: Number.NaN, outputTokens: 5 }, valid]) addTokenUsage(usageFor(byModel, "m"), info);
+    const summary = await summarizeUsage(byModel, createModelPriceLookup({ prices: { m: PRICE } }));
+    expect(formatUsageSummary(summary)).toBe(
+      "3 model calls, 2,000,000 input / 1,000,000 output tokens, estimated cost $6.0000 (tokens × list price), 1 without token counts",
+    );
+  });
+
+  it("gives no cost, never $0, when every call had invalid counts", async () => {
+    const byModel = new Map<string, TokenUsage>();
+    addTokenUsage(usageFor(byModel, "m"), { inputTokens: Number.NaN, outputTokens: 5 });
+    addTokenUsage(usageFor(byModel, "m"), { inputTokens: 5, outputTokens: -1 });
+    const summary = await summarizeUsage(byModel, createModelPriceLookup({ prices: { m: PRICE } }));
+    expect(summary.estimatedCostUsd).toBeUndefined();
+    expect(formatUsageSummary(summary)).toBe("2 model calls, 0 input / 0 output tokens, 2 without token counts");
+  });
+
+  it("keeps a call that used 0 tokens reported, at a cost of 0", async () => {
+    const byModel = new Map<string, TokenUsage>();
+    addTokenUsage(usageFor(byModel, "m"), { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0 });
+    const summary = await summarizeUsage(byModel, createModelPriceLookup({ prices: { m: PRICE } }));
+    expect(summary).toMatchObject({ usage: { calls: 1, unreportedCalls: 0 }, estimatedCostUsd: 0 });
+  });
 });
 
 describe("estimateCostUsd", () => {
