@@ -205,7 +205,9 @@ export function defineCapacityDeploys(start: StartCapacity, where: string, seeds
         setting = next;
         pending = new Set();
         // A new name can only be known by a model that stays. Without one, the name has to stay too.
-        const canRename = ["p", "q"].filter((pool) => MODELS.some((model) => lastPool.get(model) === pool && onlyPoolOf(model) === pool));
+        const canRename = ["p", "q"].filter((pool) =>
+          MODELS.some((model) => lastPool.get(model) === pool && poolsOf(setting, model).includes(pool)),
+        );
         const before = { ...names };
         if (canRename.length === 2 && random(4) === 0) {
           note("exchanged names");

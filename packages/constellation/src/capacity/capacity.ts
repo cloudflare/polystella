@@ -56,8 +56,8 @@ export function sharesOf(limit: number, { slots, userSlots, backgroundSlots }: C
 export interface CheckedLimits {
   /** With the defaults for those that were left out. */
   limits: CapacityLimits;
-  /** The pool a model's calls count in. Undefined: it isn't in exactly one. */
-  poolOf(model: string): string | undefined;
+  /** The pools a model is in. It has to be exactly one. */
+  poolsOf(model: string): string[];
   /** Every model that is in a pool. */
   models: string[];
   /**
@@ -139,11 +139,11 @@ export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
         tooSmallToShare(values, limits),
     };
   });
-  const poolNames = new Map<unknown, string | undefined>();
-  for (const { name, models } of pools) for (const model of new Set(models)) poolNames.set(model, poolNames.has(model) ? undefined : name);
+  const poolNames = new Map<unknown, string[]>();
+  for (const { name, models } of pools) for (const model of new Set(models)) poolNames.set(model, [...(poolNames.get(model) ?? []), name]);
   return {
     limits,
-    poolOf: (model) => poolNames.get(model),
+    poolsOf: (model) => poolNames.get(model) ?? [],
     models: [...poolNames.keys()].filter((model) => typeof model === "string"),
     problemWith(model) {
       if (problem !== undefined || pools.length === 0) return problem;

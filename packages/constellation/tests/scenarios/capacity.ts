@@ -971,6 +971,15 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         }
       });
 
+      it("count the last calls of one that is taken out with the others of its pool, also while those are in two by mistake", async () => {
+        for (const { limit, no } of limitsOf4) {
+          await begin({ pools: pools({ shared: both }, limit) });
+          await permits(4, () => user({ model: OTHER_MODEL }));
+          await world.restart({ pools: pools({ next: [MODEL, THIRD_MODEL], more: [MODEL] }, limit) });
+          expect(await user({ model: THIRD_MODEL })).toEqual({ granted: false, ...no });
+        }
+      });
+
       it("count the last calls of one that is taken out in both halves of its pool, until they are over", async () => {
         for (const { limit, no, endsAfter } of limitsOf4) {
           await begin({ slots: 20, pools: pools({ shared: [...both, THIRD_MODEL] }, limit) });
@@ -1074,15 +1083,15 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
           const { permit } = answer;
           held = [...held.filter(({ id, expiresAt }) => id !== permit.id && expiresAt > Date.now()), permit];
           calls.push({ model: permit.model, at: Date.now(), tokens });
-          const { poolOf, problemWith } = checkLimits(limits);
+          const { poolsOf, problemWith } = checkLimits(limits);
           expect(problemWith(permit.model), `seed ${seed}`).toBeUndefined();
-          const pool = poolOf(permit.model) ?? permit.model;
+          const [pool = permit.model] = poolsOf(permit.model);
           const { callsAtOnce = Infinity, requestsPerMinute = Infinity, tokensPerMinute = Infinity } = limits.pools?.[pool] ?? {};
-          const lastMinute = calls.filter(({ model, at }) => poolOf(model) === pool && at > Date.now() - MINUTE);
+          const lastMinute = calls.filter(({ model, at }) => poolsOf(model)[0] === pool && at > Date.now() - MINUTE);
           const most = (name: string, value: number, limit: number) =>
             expect(value, `seed ${seed}: ${name}, ${what}`).toBeLessThanOrEqual(limit);
           most("slots", held.length, limits.slots);
-          most("calls at once", held.filter(({ model }) => poolOf(model) === pool).length, callsAtOnce);
+          most("calls at once", held.filter(({ model }) => poolsOf(model)[0] === pool).length, callsAtOnce);
           most("requests", lastMinute.length, requestsPerMinute);
           most(
             "tokens",

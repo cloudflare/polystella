@@ -110,16 +110,16 @@ const isTime = (value: unknown): value is number => Number.isFinite(value);
 const isWait = (entry: unknown): entry is [string, number] => Array.isArray(entry) && typeof entry[0] === "string" && isTime(entry[1]);
 
 /** A model in exactly one pool counts there. Any other one goes on where it counted before the deploy. */
-function poolsNow(before: SavedCapacity["pools"], { limits, models, poolOf }: CheckedLimits): SavedCapacity["pools"] {
+function poolsNow(before: SavedCapacity["pools"], { limits, models, poolsOf }: CheckedLimits): SavedCapacity["pools"] {
   // Nobody says when a pool gets another name. So it goes on under its own, and wherever the models are that counted in it.
   const goesOnIn = (pool: string): string[] => {
-    const now = before.flatMap(([model, last]) => (last === pool ? (poolOf(model) ?? []) : []));
+    const now = before.flatMap(([model, last]) => (last === pool ? poolsOf(model) : []));
     return now.length === 0 || Object.hasOwn(limits.pools, pool) ? [pool, ...now] : now;
   };
   return [...new Set([...before.map(([model]) => model), ...models])].flatMap((model) => {
-    const pool = poolOf(model);
-    const last = before.flatMap(([name, old]) => (name === model ? goesOnIn(old) : []));
-    return [...new Set(pool === undefined ? last : [pool])].map((name): [string, string] => [model, name]);
+    const pools = poolsOf(model);
+    const names = pools.length === 1 ? pools : before.flatMap(([name, old]) => (name === model ? goesOnIn(old) : []));
+    return [...new Set(names)].map((name): [string, string] => [model, name]);
   });
 }
 
@@ -150,16 +150,16 @@ export class CapacityDecisions {
   #answers: (() => void)[] = [];
 
   constructor(checked: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
-    const { limits, poolOf, problemWith } = checked;
+    const { limits, poolsOf, problemWith } = checked;
     this.#limits = limits;
     const before = isCurrent(state) ? state.pools : [];
     this.#pools = poolsNow(before, checked);
     // The next deploy has to know these pools, also when nobody asks for a call until then.
     this.#isChanged = JSON.stringify(before) !== JSON.stringify(this.#pools);
     const hasPools = Object.keys(limits.pools).length > 0;
-    const poolsOf = Map.groupBy(hasPools ? this.#pools : [], ([model]) => model);
-    this.#poolOf = (model) => poolOf(model) ?? model;
-    this.#countsIn = (model, pool) => poolsOf.get(model)?.some(([, name]) => name === pool) ?? model === pool;
+    const countsIn = Map.groupBy(hasPools ? this.#pools : [], ([model]) => model);
+    this.#poolOf = (model) => poolsOf(model)[0] ?? model;
+    this.#countsIn = (model, pool) => countsIn.get(model)?.some(([, name]) => name === pool) ?? model === pool;
     this.#problemWith = problemWith;
     if (state === undefined) return;
     if (isCurrent(state)) {
