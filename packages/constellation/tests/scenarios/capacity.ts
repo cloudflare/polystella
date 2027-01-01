@@ -939,49 +939,43 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         }
       });
 
-      const pool = (...models: string[]) => ({ models, requestsPerMinute: 4 });
-      it.each<[string, Record<string, PoolLimits>[]]>([
-        ["another name", [{ next: pool(MODEL, OTHER_MODEL) }]],
-        ["another name without it", [{ next: pool(MODEL) }]],
-        ["another name, then without it", [{ next: pool(MODEL, OTHER_MODEL) }, { next: pool(MODEL) }]],
-        ["without it, then another name", [{ shared: pool(MODEL) }, { next: pool(MODEL) }]],
-        [
-          "three names in a row, the last without it",
-          [{ next: pool(MODEL, OTHER_MODEL) }, { third: pool(MODEL, OTHER_MODEL) }, { last: pool(MODEL) }],
-        ],
-        ["the name of another pool, which gets its own", [{ other: pool(MODEL), shared: { models: [THIRD_MODEL] } }]],
-        ["its models in a new pool and the other one", [{ next: pool(MODEL, THIRD_MODEL) }]],
-        ["no pools in between", [{}, { next: pool(MODEL) }]],
+      const limitsOf4 = [
+        { limit: { requestsPerMinute: 4 }, no: { reason: "rate", retryAfterMs: MINUTE }, endsAfter: MINUTE },
+        { limit: { callsAtOnce: 4 }, no: { reason: "busy" }, endsAfter: PERMIT_MS },
+      ];
+      const pools = (groups: Record<string, string[]>, limit: PoolLimits) =>
+        Object.fromEntries(Object.entries(groups).map(([name, models]) => [name, { models, ...limit }]));
+      it.each<[string, Record<string, string[]>[]]>([
+        ["another name", [{ next: both }]],
+        ["another name without it", [{ next: [MODEL] }]],
+        ["another name, then without it", [{ next: both }, { next: [MODEL] }]],
+        ["without it, then another name", [{ shared: [MODEL] }, { next: [MODEL] }]],
+        ["three names in a row, the last without it", [{ next: both }, { third: both }, { last: [MODEL] }]],
+        ["the name of another pool, which gets its own", [{ other: [MODEL], shared: [THIRD_MODEL] }]],
+        ["its models in a new pool and the other one", [{ next: [MODEL, THIRD_MODEL] }]],
+        ["no pools in between", [{}, { next: [MODEL] }]],
       ])("count the last calls of one that is taken out of a pool that gets %s", async (_, deploys) => {
-        for (const isRunning of [false, true]) {
+        for (const { limit, no, endsAfter } of limitsOf4) {
+          await begin({ pools: pools({ shared: both, other: [THIRD_MODEL] }, limit) });
           // The one that stays was never called before.
-          const own = { ...pool(MODEL, OTHER_MODEL), ...(isRunning ? { callsAtOnce: 4 } : {}) };
-          await begin({ pools: { shared: own, other: { models: [THIRD_MODEL] } } });
-          const calls = await permits(3, () => user({ model: OTHER_MODEL }));
-          if (!isRunning) for (const permit of calls) await world.capacity.release(permit);
-          for (const pools of deploys) {
-            await world.restart({ pools });
+          await permits(3, () => user({ model: OTHER_MODEL }));
+          for (const groups of deploys) {
+            await world.restart({ pools: pools(groups, limit) });
             await world.capacity.status();
           }
-          await world.capacity.release(await granted(user()));
-          expect(await user(), `running: ${isRunning}`).toEqual({ granted: false, reason: "rate", retryAfterMs: MINUTE });
-          // Nobody waits longer than the minute that was passed on.
-          await world.advance(MINUTE);
+          await granted(user());
+          expect(await user()).toEqual({ granted: false, ...no });
+          // Nobody waits longer than until the calls are over.
+          await world.advance(endsAfter);
           await permits(4, () => user());
         }
       });
 
       it("count the last calls of one that is taken out in both halves of its pool, until they are over", async () => {
-        const three = [...both, THIRD_MODEL];
-        const halves = (limit: PoolLimits) => ({ left: { models: [MODEL], ...limit }, right: { models: [THIRD_MODEL], ...limit } });
-        const each = [
-          { limit: { requestsPerMinute: 4 }, no: { reason: "rate", retryAfterMs: MINUTE }, endsAfter: MINUTE },
-          { limit: { callsAtOnce: 4 }, no: { reason: "busy" }, endsAfter: PERMIT_MS },
-        ];
-        for (const { limit, no, endsAfter } of each) {
-          await begin({ slots: 20, pools: { shared: { models: three, ...limit } } });
+        for (const { limit, no, endsAfter } of limitsOf4) {
+          await begin({ slots: 20, pools: pools({ shared: [...both, THIRD_MODEL] }, limit) });
           await permits(4, () => user({ model: OTHER_MODEL }));
-          await world.restart({ slots: 20, pools: halves(limit) });
+          await world.restart({ slots: 20, pools: pools({ left: [MODEL], right: [THIRD_MODEL] }, limit) });
           for (const model of [MODEL, THIRD_MODEL]) expect(await user({ model })).toEqual({ granted: false, ...no });
           // A refusal takes nothing, and nobody waits longer than they want to.
           const waiting = user({ waitMs: 10 * SECOND });

@@ -206,13 +206,17 @@ export function defineCapacityDeploys(start: StartCapacity, where: string, seeds
         pending = new Set();
         // A new name can only be known by a model that stays. Without one, the name has to stay too.
         const canRename = ["p", "q"].filter((pool) => MODELS.some((model) => lastPool.get(model) === pool && onlyPoolOf(model) === pool));
-        if (canRename.length === 2 && random(4) === 0) [names.p, names.q] = [names.q as string, names.p as string];
-        else
-          for (const pool of canRename)
-            if (random(2) === 0) {
-              note("renamed");
-              names[pool] = `${pool}${(nameId += 1)}`;
-            }
+        const before = { ...names };
+        if (canRename.length === 2 && random(4) === 0) {
+          note("exchanged names");
+          [names.p, names.q] = [names.q as string, names.p as string];
+        } else for (const pool of canRename) if (random(2) === 0) names[pool] = `${pool}${(nameId += 1)}`;
+        for (const pool of canRename) {
+          if (names[pool] === before[pool]) continue;
+          note("renamed");
+          const isOut = (model: string) => lastPool.get(model) === pool && onlyPoolOf(model) === undefined;
+          if (calls.some(({ model, at }) => at > Date.now() - MINUTE && isOut(model))) note("renamed without a busy model");
+        }
         await world.restart(named(setting));
         // Two deploys with no request between them look like one.
         await world.capacity.status();
@@ -270,6 +274,8 @@ export function defineCapacityDeploys(start: StartCapacity, where: string, seeds
       "renewed",
       "regrouped",
       "renamed",
+      "exchanged names",
+      "renamed without a busy model",
       "late",
       "waits",
       "used more",

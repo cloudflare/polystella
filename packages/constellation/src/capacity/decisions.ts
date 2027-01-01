@@ -118,7 +118,7 @@ function poolsNow(before: SavedCapacity["pools"], { limits, models, poolOf }: Ch
   };
   return [...new Set([...before.map(([model]) => model), ...models])].flatMap((model) => {
     const pool = poolOf(model);
-    const last = before.flatMap(([name, pool]) => (name === model ? goesOnIn(pool) : []));
+    const last = before.flatMap(([name, old]) => (name === model ? goesOnIn(old) : []));
     return [...new Set(pool === undefined ? last : [pool])].map((name): [string, string] => [model, name]);
   });
 }
