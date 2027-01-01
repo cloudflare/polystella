@@ -57,16 +57,17 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 
 ## Packages and subpaths
 
-| Subpath       | Contents                                                                                                                                                   |
-| :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| root          | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                             |
-| `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
-| `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
-| `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
-| `dist/ui`     | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                           |
-| `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
+| Subpath            | Contents                                                                                                                                                                                                          |
+| :----------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| root               | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                                                                                    |
+| `/server`          | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in.                                                        |
+| `/cloudflare`      | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                                                                            |
+| `/cloudflare/jobs` | For background jobs, which don't exist yet: `CapacityObject`, the Durable Object that decides who may call the AI next, and `durableCapacity()`, which asks it. Loads only on Workers.                            |
+| `/node`            | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`. `nodeCapacity()` is the same as `CapacityObject` for one Node process. |
+| `dist/ui`          | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                                                                                  |
+| `template/`        | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                                                                                      |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root, `/adapters`, `/catalog/translate` and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, key path checks, message syntaxes, model setting types, list prices and which models take a temperature.
+The root, `/server`, `/cloudflare` and `/cloudflare/jobs` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root, `/adapters`, `/catalog/translate` and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, key path checks, message syntaxes, model setting types, list prices and which models take a temperature.
 
 ## Running it
 
@@ -860,7 +861,7 @@ A read that refuses says why in `code`, which stays the same when the words in `
 | `ENTRY_NOT_FOUND`, `RULE_NOT_FOUND`, `DRAFT_NOT_FOUND`, `REQUEST_NOT_FOUND` | 404    | There is no such entry, rule, draft or request.                                                 |
 | `PUBLISHING_NOW`                                                            | 503    | People kept publishing while this was read. Send it again after `Retry-After` seconds.          |
 
-There can be new codes later, so treat one you don't know by its status. Most writes have no code yet. Approving, returning or withdrawing a request that is closed answers 409 with `REQUEST_CLOSED`. An unknown path answers 404 without a code.
+There can be new codes later, so treat one you don't know by its status. Most writes have no code yet. Approving, returning or withdrawing a request that is closed answers 409 with `REQUEST_CLOSED`. An unknown path answers 404, and a known one with another method 405, both without a code.
 
 In the overview, a request has no `changes`. It has `changeCount` and `scopes`, the layers it writes to, and the web app loads the changes when someone opens the request. A request made before this version was installed has both worked out by the database on every load, until it's settled. Once settled, it says `changeCount: 0` and no `scopes`. After an update, a browser tab from before it is told to reload when it next publishes or changes anything; saving to the draft goes on working.
 

@@ -36,6 +36,9 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | Translatio
   TRANSLATION_OFF: 501,
 };
 
+/** The codes whose answer says in `Retry-After` when to send the same request again. */
+const SENT_AGAIN_LATER: (keyof typeof TRANSLATION_STATUS)[] = ["REQUEST_IN_PROGRESS"];
+
 const STATUS_MEANINGS: Record<number, string> = {
   400: "Change the request. error says what.",
   403: "Use a content source, target locales and a model that the service account may use.",
@@ -145,7 +148,7 @@ function translationFailures(): Record<number, Answer> {
         {
           description: STATUS_MEANINGS[status] ?? "",
           schema: others.length === 0 && only ? only : z.union(schemas),
-          ...(status === TRANSLATION_STATUS.REQUEST_IN_PROGRESS ? { headers: ["Retry-After"] } : {}),
+          ...(codes.some((code) => SENT_AGAIN_LATER.includes(code)) ? { headers: ["Retry-After"] } : {}),
           ...(status === TRANSLATION_STATUS.DEADLINE_EXCEEDED ? { example: EXAMPLE_TIMEOUT } : {}),
         },
       ];

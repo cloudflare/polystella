@@ -471,6 +471,54 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         }
       });
 
+      it("tells nobody else whether something is there, by any method", async () => {
+        const account = await call<{ key: { secret: string } }>("/api/service-accounts", {
+          ...{ name: "Robot", grants: [{ project: "*", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft"] }] },
+          key: { name: "Key" },
+        });
+        expect(account.status).toBe(200);
+        const [drafted] = await save(aTerm("drafted", BLOG_DE, "Drafted"), null, EDITOR);
+        expect(drafted?.ref).toBe("term:drafted");
+        await write("/api/requests", { drafts: await save(aTerm("asked", BLOG_DE, "Ask"), null, EDITOR), note: "" }, EDITOR);
+        const [request] = (await read<ConstellationOverview>("/api/overview")).requests;
+        const callers: [name: string, headers: Record<string, string>][] = [
+          ["signed out", {}],
+          ["a service account", { authorization: `Bearer ${account.body.key.secret}` }],
+          ["a wrong key", { authorization: `Bearer cst_${"b".repeat(43)}` }],
+        ];
+        for (const [there, missing] of [
+          ["/api/drafts/term:drafted", "/api/drafts/term:nope"],
+          [`/api/requests/${request?.id}`, "/api/requests/nope"],
+          ["/api/rules/tone/overrides", "/api/rules/nope/overrides"],
+          [glossaryOf("blog:mobile:de-DE"), glossaryOf("blog:nope:de-DE")],
+          ["/api/glossary/same?entry=term:cart&project=blog&locale=de-DE", "/api/glossary/same?entry=term:nope&project=nope&locale=fr-FR"],
+          ["/api/export?format=polystella-yaml&project=blog&locale=de-DE", "/api/export?format=polystella-yaml&project=nope&locale=de-DE"],
+        ] as const) {
+          const signedIn = { headers: { "x-test-person": READER } };
+          const known = await Promise.all(
+            [there, missing].map((path) => app.fetch(new Request(`https://constellation.test${path}`, signedIn))),
+          );
+          expect(
+            known.map(({ status }) => status),
+            there,
+          ).toEqual([200, 404]);
+          for (const [name, headers] of callers) {
+            for (const method of ["GET", "HEAD", "POST", "DELETE"]) {
+              const answers = await Promise.all(
+                [there, missing].map(async (path) => {
+                  const response = await app.fetch(new Request(`https://constellation.test${path}`, { method, headers }));
+                  const id = response.headers.get("x-request-id") ?? "";
+                  const shown = [...response.headers].filter(([header]) => header !== "x-request-id");
+                  return { status: response.status, headers: shown, text: (await response.text()).replace(id, "") };
+                }),
+              );
+              expect(answers[0], `${name}: ${method} ${there}`).toEqual(answers[1]);
+              expect(answers[0]?.status, `${name}: ${method} ${there}`).toBe(method === "GET" || method === "HEAD" ? 401 : 405);
+            }
+          }
+        }
+      });
+
       it.each([
         ["/api/glossary", 400, "INVALID_REQUEST"],
         ["/api/glossary?layer=blog", 400, "INVALID_REQUEST"],
@@ -482,7 +530,6 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         ["/api/export?format=polystella-yaml&project=shared&locale=de-DE", 400, "NOTHING_TO_EXPORT"],
         ["/api/rules/nope/overrides", 404, "RULE_NOT_FOUND"],
         ["/api/drafts/dnt:nope", 404, "DRAFT_NOT_FOUND"],
-        ["/api/drafts/%ZZ", 400, "INVALID_REQUEST"],
         ["/api/requests/nope", 404, "REQUEST_NOT_FOUND"],
       ])("has a code: %s", async (path, status, code) => {
         const answer = await call(path);

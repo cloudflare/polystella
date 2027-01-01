@@ -131,6 +131,9 @@ async function oldInstallation(db: SqlDatabase) {
     { sql: "DROP TRIGGER drafts_version_changed" },
     { sql: "ALTER TABLE drafts DROP COLUMN version" },
     { sql: "DROP TABLE translation_replays" },
+    { sql: "DROP TABLE jobs" },
+    { sql: "DROP TABLE job_locales" },
+    { sql: "DROP TABLE job_uploads" },
     { sql: "DELETE FROM schema_version WHERE version >= 14" },
   ]);
   return { snapshots, key: key.secret, rows: () => rowsOf(db) };
@@ -139,7 +142,7 @@ async function oldInstallation(db: SqlDatabase) {
 /** Every row of every table the old version had, without `layer`, which the database works out. */
 async function rowsOf(db: SqlDatabase): Promise<Record<string, unknown[]>> {
   const tables = await db.all(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_version' AND name NOT LIKE 'model_price%' AND name != 'translation_replays' ORDER BY name",
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_version' AND name NOT LIKE 'model_price%' AND name != 'translation_replays' AND name NOT LIKE 'job%' ORDER BY name",
   );
   const stored = async (name: string) => (await db.all(`SELECT * FROM "${name}" ORDER BY rowid`)).map(({ layer: _layer, ...row }) => row);
   return Object.fromEntries(await Promise.all(tables.map(async ({ name }) => [String(name), await stored(String(name))])));
@@ -164,7 +167,7 @@ describe("an installation from before the price tables", () => {
     expect(await tables(db)).toEqual(["model_price_refreshes", "model_prices"]);
     expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
     expect(await db.all("SELECT * FROM model_price_refreshes")).toEqual([]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 19 }]);
   });
 
   it("upgrades with modelPrices, keeps every row and its settings, and prices alpha only after the first answer", async () => {
@@ -216,7 +219,7 @@ describe("an installation from before the price tables", () => {
     await Promise.all(refreshes.splice(0));
     expect(await old.rows()).toEqual(kept);
     expect((await Promise.all(apps.map((one) => translate(one, old.key)))).map((r) => r.status)).toEqual([200, 200]);
-    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
+    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 19 }]);
     expect(await tables(first)).toEqual(["model_price_refreshes", "model_prices"]);
     // One claim, one saved price, even though both asked.
     expect(await first.all("SELECT model, source FROM model_prices")).toEqual([{ model: "alpha", source: "workers-ai" }]);

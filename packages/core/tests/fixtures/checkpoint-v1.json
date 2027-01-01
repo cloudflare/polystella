@@ -1,0 +1,238 @@
+{
+  "document": {
+    "version": 1,
+    "input": "263fb83efe57ef79a290f5113ac240da3e57590694831751d5fcd33a531bdc89",
+    "calls": [
+      {
+        "modelId": "a",
+        "segmentIds": ["s0", "s1"],
+        "lost": "not-counted"
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["s0", "s1"],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 2
+        },
+        "failure": {
+          "type": "output-exhausted",
+          "message": "[polystella] the provider call failed",
+          "maxTokens": 512
+        }
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 30,
+          "outputTokens": 3
+        },
+        "translations": ["PT:Read {{ps_1}}this{{ps_2}} page now."]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["s1"],
+        "usage": {
+          "inputTokens": 40,
+          "outputTokens": 4
+        },
+        "translations": ["texto simples"]
+      }
+    ],
+    "findings": [],
+    "unanswered": {
+      "modelId": "a",
+      "segmentIds": ["s2", "s3"]
+    }
+  },
+  "catalog": {
+    "version": 1,
+    "input": "50518309c38ced12eb46e7138dec1e93420d9000f6883afc19129887114943d7",
+    "calls": [
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "lost": "not-counted"
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 2
+        },
+        "failure": {
+          "type": "other",
+          "message": "[polystella] the provider call failed (busy, status 429)",
+          "providerError": {
+            "kind": "busy",
+            "status": 429,
+            "retryAfterMs": 5
+          }
+        }
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "usage": {
+          "inputTokens": 30,
+          "outputTokens": 3
+        },
+        "translations": ["PT:Hello {{name}}, item number 0", "texto simples"]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["catalog:1"],
+        "usage": {
+          "inputTokens": 40,
+          "outputTokens": 4
+        },
+        "translations": ["texto simples"]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["catalog:1"],
+        "usage": {
+          "inputTokens": 50,
+          "outputTokens": 5
+        },
+        "translations": ["PT:Hello {{name}}, item number 1"]
+      }
+    ],
+    "findings": [[], []],
+    "unanswered": {
+      "modelId": "a",
+      "segmentIds": ["catalog:2", "catalog:3"]
+    }
+  },
+  "every kind of ending": {
+    "version": 1,
+    "input": "ec505f8bf090193c28d78acf031070e7c65830e4edf5604d3063ea00b1e72eed",
+    "calls": [
+      {
+        "modelId": "a",
+        "segmentIds": ["s0", "s1"],
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 1
+        },
+        "failure": {
+          "type": "permanent",
+          "message": "[polystella] the provider call failed (refused)",
+          "modelUnavailable": true,
+          "providerError": {
+            "kind": "refused"
+          }
+        }
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["s0", "s1"],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 2
+        },
+        "failure": {
+          "type": "output-exhausted",
+          "message": "[polystella] the provider call failed",
+          "maxTokens": 512
+        }
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 30,
+          "outputTokens": 3
+        },
+        "failure": {
+          "type": "output-exhausted",
+          "message": "[polystella] the provider call failed",
+          "maxTokens": 512,
+          "segmentId": "s0"
+        }
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 40,
+          "outputTokens": 4
+        },
+        "failure": {
+          "type": "incomplete-reply",
+          "message": "[polystella] no segment markers in the model response. Expected 1 markers of the form \"@@<id>@@\". Total length: 0 chars."
+        }
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 50,
+          "outputTokens": 5
+        },
+        "failure": {
+          "type": "other",
+          "message": "[polystella] the provider call failed (busy, status 429)",
+          "providerError": {
+            "kind": "busy",
+            "status": 429,
+            "retryAfterMs": 5
+          }
+        }
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 60,
+          "outputTokens": 6
+        },
+        "translations": ["PT:Read {{ps_1}}this{{ps_2}} page now."]
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s1"],
+        "usage": {
+          "inputTokens": 70,
+          "outputTokens": 7
+        },
+        "translations": ["PT:Open {{ps_1}}the{{ps_2}} door slowly."]
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["s2", "s3"],
+        "usage": {
+          "inputTokens": 80,
+          "outputTokens": 8
+        },
+        "failure": {
+          "type": "other",
+          "message": "[polystella] the provider call failed",
+          "noRetry": true
+        }
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s0"],
+        "lost": "counted"
+      },
+      {
+        "modelId": "c",
+        "segmentIds": ["s0"],
+        "lost": "not-counted"
+      }
+    ],
+    "findings": [
+      [
+        {
+          "id": "s0",
+          "severity": "blocking",
+          "message": "too long",
+          "rule": "length"
+        }
+      ]
+    ]
+  }
+}

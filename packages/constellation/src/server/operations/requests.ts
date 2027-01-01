@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { type OpenedRequest, openedRequest } from "../drafts.js";
 import { json } from "../http.js";
+import { ID } from "../parse.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer, refusals } from "./operation.js";
 import { changeFields, describes, requestFields } from "./schemas.js";
@@ -33,7 +34,7 @@ export const requestOperations = [
     id: "getRequest",
     method: "GET",
     path: "/api/requests/{id}",
-    params: { id: /^[A-Za-z0-9-]+$/ },
+    params: { id: ID },
     paramDocs: { id: { description: "The request's id." } },
     summary: "Get an approval request with its changes",
     description: "Pending or closed: status says which. Only a pending one can be approved, returned or withdrawn.",
@@ -82,7 +83,7 @@ export const requestOperations = [
     id: "withdrawServiceAccountRequest",
     method: "POST",
     path: "/api/v1/requests/{id}/withdraw",
-    params: { id: /[A-Za-z0-9-]+/ },
+    params: { id: ID },
     summary: "Withdraw a request of the service account",
     audience: "undocumented",
     signIn: "serviceAccount",

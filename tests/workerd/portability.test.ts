@@ -11,6 +11,7 @@ import {
   translateBatch,
   translateSegments,
   type Segment,
+  type TranslationCheckpoint,
   type Translator,
 } from "@cloudflare/polystella-core";
 import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/catalog";
@@ -54,6 +55,31 @@ describe("core in workerd", () => {
 
     expect(formatMessage(files, { n: 5 }, "pl")).toBe("5 plików");
     expect(formatMessage("{{pct, number, ::percent}}", { pct: 0.5 }, "en")).toBe("50%");
+  });
+
+  it("stops after an answer and continues from the saved checkpoint", async () => {
+    const segments: Segment[] = ["One", "Two"].map((text, index) => ({ id: `body:${index}`, text }));
+    const asked: string[] = [];
+    const translator: Translator = {
+      modelId: "test-model",
+      translate: async (_system, user) => {
+        const id = segments.find((candidate) => user.includes(`@@${candidate.id}@@`))?.id ?? "";
+        asked.push(id);
+        return `@@${id}@@\nPT ${id}`;
+      },
+    };
+    const options = { translator, segments, glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT", inputTokenBudget: 1 };
+    let saved = "";
+    const stop = new Error("stop");
+    const onCheckpoint = (checkpoint: TranslationCheckpoint) => {
+      saved = JSON.stringify(checkpoint);
+      if (checkpoint.unanswered === undefined) throw stop;
+    };
+    await expect(translateSegments({ ...options, onCheckpoint })).rejects.toBe(stop);
+    const continueFrom = JSON.parse(saved) as TranslationCheckpoint;
+    const { translations } = await translateSegments({ ...options, continueFrom });
+    expect(asked).toEqual(["body:0", "body:1"]);
+    expect(Object.fromEntries(translations)).toEqual({ "body:0": "PT body:0", "body:1": "PT body:1" });
   });
 
   it("translates selected catalog entries", async () => {
@@ -624,7 +650,7 @@ describe("constellation in workerd", () => {
     const token = ((await created.json()) as { key: { secret: string } }).key.secret;
 
     const bundle = await app.fetch(
-      new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
+      new Request("https://example.test/api/v1/glossaries/blog/default", { headers: { authorization: `Bearer ${token}` } }),
     );
     const sent = await bundle.json();
     expect(sent).toEqual({

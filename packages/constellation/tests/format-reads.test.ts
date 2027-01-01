@@ -276,7 +276,7 @@ describe("an import that writes into another project", () => {
 
 describe("a draft saved between what an import's format sees and what's written", () => {
   /** Adds "+file" to the translation it sees, and runs `meanwhile` before the next query after each of its first `times` runs. */
-  async function racing(meanwhile: (db: SqlDatabase, run: number) => Promise<void>, times = 1) {
+  async function racing(meanwhile: (db: SqlDatabase, run: number) => Promise<unknown>, times = 1) {
     const db = await shop(cart("b", BLOG, "Korb"));
     let pending = 0;
     const { format, seen } = spy((ws) => {
@@ -353,7 +353,7 @@ describe("a draft saved between what an import's format sees and what's written"
     const db = await shop();
     const record = saveDraft({ ...projectChange, by: EDITOR });
     const entry = myDraft(theirs);
-    let meanwhile: (() => Promise<void>) | undefined;
+    let meanwhile: (() => Promise<unknown>) | undefined;
     const file = ownLayers(`${id}:Wagen`);
     const { format, seen } = spy((ws, target) => {
       const entries = file.format.import?.({ workspace: ws, target, content: `${id}:Wagen` }) ?? [];

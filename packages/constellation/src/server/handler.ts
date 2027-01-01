@@ -77,6 +77,7 @@ import { findRequest, headlines } from "./drafts.js";
 import { MAX_BODY_BYTES, json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
+  ID,
   accountGrant,
   credentialFields,
   id,
@@ -91,18 +92,26 @@ import {
   string,
 } from "./parse.js";
 import { openapiDocument } from "./openapi.js";
-import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
+import { type PasskeySignIn, authRoutes, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { OPERATIONS } from "./operations/index.js";
-import type { MachineCaller, Operation, Services } from "./operations/operation.js";
-import { type Found, operationRouter } from "./operations/router.js";
-import { TRANSLATION_STATUS } from "./operations/translate.js";
-import { atOnePublish, marksOf, missingLayer, overviewEntries, sourcesWithEntries } from "./overview.js";
+import {
+  type Arrived,
+  type AskedByAccount,
+  type AskedByPerson,
+  type MachineCaller,
+  type Route,
+  type Services,
+  defineRoute,
+} from "./operations/operation.js";
+import { atOnePublish, marksOf, missingLayer, overviewEntries, sourcesWithEntries, workspaceSummary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { refusal } from "./refusals.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
-import { type RequestContext, type RequestLog, answerLogged, errorDetail, routeNames } from "./request-log.js";
+import { type RequestContext, type RequestLog, errorDetail } from "./request-log.js";
+import { TRANSLATION_STATUS } from "./operations/translate.js";
+import { routeRequests } from "./routing.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
@@ -253,7 +262,7 @@ const NOTHING_ELSE: Extra = {};
 type Write = () => Promise<Response | Extra>;
 
 export interface Constellation {
-  /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
+  /** Answers /api/*, /health and /ready; everything else is the host's (usually the UI's static files). */
   fetch(request: Request): Promise<Response>;
 }
 
@@ -380,16 +389,9 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
       .map((old) => ({ project: project.id, source: old.id })),
   );
 
-const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
-const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
-const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
-const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
-
 // One answer for every refused credential (missing, unknown, expired, revoked, unlinked or disabled), so none can tell which.
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
-/** The requests whose answers use model prices, which also keep them fresh. */
-const SHOWS_PRICES = new Set(["/api/overview", "/api/workspace", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -442,15 +444,12 @@ function accountFields(body: Record<string, unknown>): { name: string; grants: A
   return { name, grants: grants.map((g, i) => accountGrant(g, `grants[${i}]`)) };
 }
 
-const findOperation = operationRouter(OPERATIONS);
-const routeName = routeNames(OPERATIONS.map(({ path }) => path));
-
 export function createConstellation(options: ConstellationOptions): Constellation {
   const { db, snapshots } = options;
   const passkeys = typeof options.identity === "function" ? null : options.identity;
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
-  const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const admins = new Set(options.admins.filter((email) => email.trim() !== "").map((email) => email.toLowerCase()));
   const isAdmin = (email: string): boolean => admins.has(email);
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
@@ -504,7 +503,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   };
 
   /** Waits for a write that only records a visit or a use. Without room for it, the request goes on and its log record has the error. */
-  async function recorded(context: RequestContext, write: Promise<void>): Promise<void> {
+  async function recorded(context: RequestContext, write: Promise<unknown>): Promise<void> {
     try {
       await write;
     } catch (error) {
@@ -517,7 +516,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const user = await identity(request);
     // A machine acts only as its service account, on the machine paths. A person named like a service account could
     // withdraw its requests and sign its activity.
-    if (!user || !("email" in user) || isServiceAccount(user.email.toLowerCase()))
+    if (!user || !("email" in user) || user.email.trim() === "" || isServiceAccount(user.email.toLowerCase()))
       throw refusal("SIGN_IN_REQUIRED", "Sign in to use Constellation");
     const email = user.email.toLowerCase();
     let person = await loadPerson(db, email);
@@ -1592,8 +1591,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /**
    * The account and credential a machine request proves: a `cst_` key sent as a Bearer token, or else a machine identity
-   * the deployment verified and an admin linked. Checked before anything else on the machine paths. A route with a time limit
-   * brings its own `from`.
+   * the deployment verified and an admin linked. A route with a time limit brings its own `from`.
    */
   async function machineCaller(request: Request, context: RequestContext, from = { db, identity }): Promise<MachineCaller> {
     const { db, identity } = from;
@@ -1618,13 +1616,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return caller;
   }
 
-  async function bundleRoute(
-    caller: MachineCaller,
-    context: RequestContext,
-    project: string,
-    source: string,
-    pinned?: string,
-  ): Promise<Response> {
+  const bundleRoute: Services["bundle"] = async ({ request, context, caller, params: { project, source, release: named } }) => {
     const { account } = caller;
     const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
     const scope = { project, source, locale: ALL_LOCALES };
@@ -1636,9 +1628,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!config?.sources.some((s) => s.id === source) || !accountCan(account, "glossary:read", scope, retired)) {
       return json({ error: `No glossary ${project}/${source} for this service account` }, 404);
     }
-    const { number, release } = await loadServedRelease(db, { project, source }, pinned === undefined ? undefined : Number(pinned));
+    const { number, release } = await loadServedRelease(db, { project, source }, named === undefined ? undefined : Number(named));
     const body = release && (await snapshots.get(release.snapshot));
     if (!release || !body) return json({ error: `${project}/${source} has no release ${number ?? "yet"}` }, 404);
+    const answer = new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    // It only asks whether the glossary is there, so it is no download.
+    if (request.method === "HEAD") return answer;
     const actor = actorOf(caller);
     // Activity only hears about a release higher than any fetched before, so builds switching between a pin and
     // latest stay quiet. The event goes first: the upsert below raises `highest_release`.
@@ -1670,8 +1665,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       },
     ]);
     await recorded(context, delivery);
-    return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-  }
+    return answer;
+  };
 
   /** What a translation needs of the deployment. */
   function modelProvider(): Pick<TranslationServices, "catalog" | "translator"> {
@@ -1681,12 +1676,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return { catalog, translator };
   }
 
-  const translateRoute: Services["translate"] = async ({ request, context, caller, body, startedAt }) => {
-    const services = modelProvider();
+  async function translateRoute({ request, context, caller, body, startedAt }: AskedByAccount): Promise<Response> {
+    const provider = modelProvider();
     const { stopAt } = callTimes(startedAt, requestLimits);
-    if (prices) services.catalog = (await setUp({ db, snapshots }, stopAt, request.signal, () => prices.priced())).catalog;
+    if (prices) provider.catalog = (await setUp({ db, snapshots }, stopAt, request.signal, () => prices.priced())).catalog;
     const result = await translateContent(
-      { ...services, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
+      { ...provider, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
       {
         account: caller.account,
         body,
@@ -1697,163 +1692,30 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         log: (record) => (context.translation = record),
       },
     );
-    return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
-  };
-
-  /** The `body` an operation's handler gets. Call it only once the caller has signed in as the operation asks. */
-  async function bodyOf(operation: Operation, request: Request, wait: Wait = (step) => step()): Promise<Record<string, unknown>> {
-    await wait(async () => operation.assertOffered?.(services));
-    if (operation.method === "GET" || operation.body === "none") return {};
-    const { body } = operation;
-    try {
-      const own = body.maxBytes?.(services) ?? MAX_BODY_BYTES;
-      return await readJson(request, own < MAX_BODY_BYTES ? own : MAX_BODY_BYTES, wait);
-    } catch (error) {
-      if (!body.coded || !(error instanceof HttpError)) throw error;
-      if (error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
-      if (error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
-      throw error;
-    }
+    const answer = json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+    // Only once the answer is ready, so reading prices can't slow it down.
+    if (answer.ok) prices?.refreshWhenDue();
+    return answer;
   }
 
-  /**
-   * Answers an operation for service accounts. The time limit of a `timed` one starts here, before the database is ready and the
-   * caller is known, so that neither can hold up the answer.
-   */
-  async function accountRoute(
-    { operation, params }: { operation: Extract<Operation, { signIn: "serviceAccount" }>; params: Record<string, string> },
-    request: Request,
-    context: RequestContext,
-  ): Promise<Response> {
-    const startedAt = Date.now();
-    const admit = async (from?: { db: SqlDatabase; identity: Identity }, wait?: Wait) => ({
-      caller: await machineCaller(request, context, from),
-      body: await bodyOf(operation, request, wait),
-    });
-    const admitted = operation.timed
-      ? await setUp({ db, snapshots }, callTimes(startedAt, requestLimits).stopAt, request.signal, async ({ db, wait }) => {
-          await migratedWithin(wait);
-          return admit({ db, identity: (from) => wait(() => identity(from)) }, wait);
-        })
-      : await admit();
-    return operation.handle({ request, context, params, startedAt, ...admitted }, services);
+  async function overviewRoute(me: Person): Promise<Response> {
+    const answer = json(await overview(me));
+    prices?.refreshWhenDue();
+    return answer;
   }
 
-  /** The answer to a request that was refused with a code, for whichever operation. */
-  function refused(error: unknown, context: RequestContext): Response {
-    if (!(error instanceof TranslationRequestError)) throw error;
-    context.translation ??= { code: error.code };
-    if (error.cause !== undefined) context.error = errorDetail(error.cause);
-    const { message, code, retryAfterSeconds } = error;
-    const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
-    return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
+  async function workspaceRoute(me: Person): Promise<Response> {
+    const answer = json(await workspaceSummary(db, me, isAdmin(me.email)));
+    prices?.refreshWhenDue();
+    return answer;
   }
 
-  /** People who save something learn that there is no room left. A failed read, a service account or signed-out caller gets the 500 of any other error. */
-  async function routeWithRoom(request: Request, context: RequestContext, found: Found | undefined): Promise<Response> {
-    const caller = { isPerson: false };
-    try {
-      return await route(request, context, found, async (from) => {
-        const me = await signedIn(from, context);
-        caller.isPerson = true;
-        return me;
-      });
-    } catch (error) {
-      if (!caller.isPerson || request.method === "GET" || !isOutOfRoom(error)) throw error;
-      context.error = errorDetail(error);
-      throw new HttpError(507, NO_ROOM_LEFT);
-    } finally {
-      size.warn();
-    }
-  }
-
-  async function route(
-    request: Request,
-    context: RequestContext,
-    found: Found | undefined,
-    signedIn: (request: Request) => Promise<Person>,
-  ): Promise<Response> {
-    if (found) {
-      const { operation, params } = found;
-      if (operation.signIn === "person") {
-        const me = await signedIn(request);
-        const body = await bodyOf(operation, request);
-        try {
-          return await operation.handle({ request, context, params, me, body }, services);
-        } catch (error) {
-          // The checks in parse.ts also serve the routes below, whose refusals have no codes.
-          const isPlain = error instanceof HttpError && error.status === 400 && error.code === undefined;
-          throw isPlain ? refusal("INVALID_REQUEST", error.message) : error;
-        }
-      }
-      if (operation.signIn === "serviceAccount") return accountRoute({ operation, params }, request, context);
-    }
-    const url = new URL(request.url);
-    const { pathname } = url;
+  /** Runs a write that changes what the app shows, and answers the overview, unless the write has an answer of its own. */
+  async function written({ me, request }: AskedByPerson, write: Write): Promise<Response> {
     // A page from before an update doesn't ask for the overview and couldn't show it, so it's refused before anything changes.
-    const written = async (me: Person, write: Write): Promise<Response> => {
-      if (url.searchParams.get("answer") !== "overview") throw new HttpError(400, OLD_PAGE);
-      const answer = await write();
-      return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
-    };
-    if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-    if (pathname.startsWith("/api/v1/")) {
-      // Deployments let these paths past their own sign-in, so only a service account learns that this one doesn't exist.
-      await machineCaller(request, context);
-      return json({ error: "Not found" }, 404);
-    }
-    if (passkeys && pathname.startsWith("/api/auth/")) {
-      return authRoute(request, pathname, {
-        db,
-        config: passkeys,
-        admins,
-        signedIn,
-        event,
-        answer: (me, statements) =>
-          written(me, async () => {
-            await commit(statements);
-            return NOTHING_ELSE;
-          }),
-      });
-    }
-
-    const me = await signedIn(request);
-    if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    const answer = await postRoute(me, pathname, await readJson(request));
-    return answer instanceof Response ? answer : written(me, answer);
-  }
-
-  /** What a signed-in person POSTs. A route that gives no response of its own returns its write, which answers the overview. */
-  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Write> {
-    if (pathname === "/api/drafts/headlines") return headlinesRoute(body);
-    if (pathname === "/api/drafts") return saveDraftRoute(me, body);
-    if (pathname === "/api/drafts/discard") {
-      return async () => {
-        await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
-        return NOTHING_ELSE;
-      };
-    }
-    if (pathname === "/api/import") return () => importRoute(me, body);
-    if (pathname === "/api/preview") return previewRoute(me, body);
-    if (pathname === "/api/publish") return () => publishRoute(me, body);
-    if (pathname === "/api/requests") return () => requestRoute(me, body);
-    if (pathname === "/api/people") return () => peopleRoute(me, body);
-    if (pathname === "/api/reviews/keep") return () => keepRoute(me, body);
-    if (pathname === "/api/model-settings") return () => modelSettingsRoute(me, body);
-    if (pathname === "/api/model-prices") return () => modelPriceRoute(me, body);
-    if (pathname === "/api/model-prices/refresh") return refetchPricesRoute(me);
-    if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
-    const [, accountId, part] = ACCOUNT_PATH.exec(pathname) ?? [];
-    if (accountId && part === "keys") return addKeyRoute(me, accountId, body);
-    if (accountId && part === "identities") return () => linkIdentityRoute(me, accountId, body);
-    if (accountId) return () => updateAccountRoute(me, accountId, body);
-    const [, holderId, credentialId] = REVOKE_PATH.exec(pathname) ?? [];
-    if (holderId && credentialId) return () => revokeRoute(me, holderId, credentialId);
-    const [, requestId, verb] = REQUEST_PATH.exec(pathname) ?? [];
-    if (requestId && verb) return () => settleRoute(me, requestId, verb, body);
-    const [, pinned] = PIN_PATH.exec(pathname) ?? [];
-    if (pinned) return () => pinRoute(me, pinned, body);
-    return json({ error: "Not found" }, 404);
+    if (new URL(request.url).searchParams.get("answer") !== "overview") throw new HttpError(400, OLD_PAGE);
+    const answer = await write();
+    return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
   }
 
   const services: Services = {
@@ -1864,38 +1726,256 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     },
     migrated,
     makeTranslators,
+    requestLimits,
     bundle: bundleRoute,
     publicDocument: () => (openapi ??= openapiDocument(OPERATIONS.filter(({ audience }) => audience === "public"))),
-    requestLimits,
     assertTranslates: () => void modelProvider(),
     translate: translateRoute,
     requestChanges: machineRequestRoute,
     withdrawRequest: machineWithdrawRoute,
-    overview,
+    workspace: workspaceRoute,
+    overview: overviewRoute,
     exportGlossary: exportRoute,
-    isAdmin,
   };
 
-  return {
-    async fetch(request) {
-      const answer = async (context: RequestContext): Promise<Response> => {
-        const { pathname } = new URL(request.url);
-        const found = findOperation(request.method, pathname);
-        // Before migrating, so /health answers while storage is down.
-        if (found?.operation.signIn === "none") {
-          const { operation, params } = found;
-          return operation.handle({ request, context, params, body: await bodyOf(operation, request) }, services);
-        }
-        // A timed operation waits for the database within its time limit.
-        if (found?.operation.signIn !== "serviceAccount" || !found.operation.timed) await migrated();
-        return routeWithRoom(request, context, found);
-      };
-      const response = await answerLogged(request, options.log, routeName, (context) =>
-        answer(context).catch((error: unknown) => refused(error, context)),
-      );
-      // Only once the answer is ready, so reading prices can't slow it down, and only for callers who proved who they are.
-      if (response.status === 200 && SHOWS_PRICES.has(new URL(request.url).pathname)) prices?.refreshWhenDue();
-      return response;
-    },
-  };
+  /** Every route: the operations, then those whose code is still here. */
+  const routes: readonly Route[] = [
+    ...OPERATIONS,
+    defineRoute({
+      method: "POST",
+      path: "/api/import",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => importRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/drafts",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: ({ me, body }) => saveDraftRoute(me, body),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/drafts/discard",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) =>
+        written(asked, async () => {
+          await commit(takeDrafts(seenDrafts(asked.body), { mayBeGone: true }));
+          return NOTHING_ELSE;
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/drafts/headlines",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: ({ body }) => headlinesRoute(body),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/preview",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: ({ me, body }) => previewRoute(me, body),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/publish",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => publishRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/requests",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => requestRoute(asked.me, asked.body)),
+    }),
+    ...(["approve", "return", "withdraw"] as const).map((action) =>
+      defineRoute({
+        method: "POST",
+        path: `/api/requests/{id}/${action}`,
+        params: { id: ID },
+        signIn: "person",
+        body: {},
+        handle: (asked) => written(asked, () => settleRoute(asked.me, asked.params.id, action, asked.body)),
+      }),
+    ),
+    defineRoute({
+      method: "POST",
+      path: "/api/projects/{project}/pin",
+      params: { project: ID },
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => pinRoute(asked.me, asked.params.project, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/people",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => peopleRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/reviews/keep",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => keepRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/model-settings",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => modelSettingsRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/model-prices",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => modelPriceRoute(asked.me, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/model-prices/refresh",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: ({ me }) => refetchPricesRoute(me),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/service-accounts",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: ({ me, body }) => createAccountRoute(me, body),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/service-accounts/{id}",
+      params: { id: ID },
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => updateAccountRoute(asked.me, asked.params.id, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/service-accounts/{id}/keys",
+      params: { id: ID },
+      signIn: "person",
+      body: {},
+      handle: ({ me, params, body }) => addKeyRoute(me, params.id, body),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/service-accounts/{id}/identities",
+      params: { id: ID },
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => linkIdentityRoute(asked.me, asked.params.id, asked.body)),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/api/service-accounts/{id}/credentials/{credential}/revoke",
+      params: { id: ID, credential: ID },
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => revokeRoute(asked.me, asked.params.id, asked.params.credential)),
+    }),
+    ...(passkeys ? authRoutes({ db, config: passkeys, admins, event, written, commit }) : []),
+  ];
+
+  /** The `body` a route's handler gets. Call it only once the caller has signed in as the route asks. */
+  async function bodyOf(route: Route, request: Request, wait: Wait = (step) => step()): Promise<Record<string, unknown>> {
+    await wait(async () => route.assertOffered?.(services));
+    if (route.method === "GET" || route.body === "none") return {};
+    const { maxBytes, coded } = route.body;
+    try {
+      const own = maxBytes?.(services) ?? MAX_BODY_BYTES;
+      return await readJson(request, own < MAX_BODY_BYTES ? own : MAX_BODY_BYTES, wait);
+    } catch (error) {
+      if (!coded || !(error instanceof HttpError)) throw error;
+      if (error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
+      if (error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Answers a route for service accounts. The time limit of a `timed` one starts here, before the database is ready and the caller is
+   * known, so that neither can hold up the answer.
+   */
+  async function answerAccount(route: Extract<Route, { signIn: "serviceAccount" }>, arrived: Arrived): Promise<Response> {
+    const { request, context } = arrived;
+    const startedAt = Date.now();
+    const admit = async (from?: { db: SqlDatabase; identity: Identity }, wait?: Wait) => ({
+      caller: await machineCaller(request, context, from),
+      body: await bodyOf(route, request, wait),
+    });
+    if (!route.timed) {
+      await migrated();
+      return route.handle({ ...arrived, startedAt, ...(await admit()) }, services);
+    }
+    const { stopAt } = callTimes(startedAt, requestLimits);
+    const admitted = await setUp({ db, snapshots }, stopAt, request.signal, async ({ db, wait }) => {
+      await migratedWithin(wait);
+      return admit({ db, identity: (from) => wait(() => identity(from)) }, wait);
+    });
+    return route.handle({ ...arrived, startedAt, ...admitted }, services);
+  }
+
+  /** The answer to a request that was refused with a code. */
+  function refused(error: TranslationRequestError, context: RequestContext): Response {
+    context.translation ??= { code: error.code };
+    if (error.cause !== undefined) context.error = errorDetail(error.cause);
+    const { message, code, retryAfterSeconds } = error;
+    const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
+    return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
+  }
+
+  /** Lets in whom `route` lets in, reads the body, then runs it. */
+  async function answer(route: Route, arrived: Arrived): Promise<Response> {
+    const { request, context } = arrived;
+    let me: Person | undefined;
+    try {
+      // Before migrating, so /health answers while storage is down.
+      if (route.signIn === "none") return await route.handle({ ...arrived, body: await bodyOf(route, request) }, services);
+      if (route.signIn === "serviceAccount") return await answerAccount(route, arrived);
+      // Types can't stop a definition without a rule at run time. It lets nobody in.
+      if (route.signIn !== "person") throw new Error("This route has no sign-in rule");
+      await migrated();
+      me = await signedIn(request, context);
+      return await route.handle({ ...arrived, me, body: await bodyOf(route, request) }, services);
+    } catch (error) {
+      if (error instanceof TranslationRequestError) return refused(error, context);
+      // Every refusal of a read has a code. The checks in parse.ts give none, as they also serve the saves, which have none yet.
+      if (me && route.method === "GET" && error instanceof HttpError && error.status === 400 && error.code === undefined)
+        throw refusal("INVALID_REQUEST", error.message);
+      // People who save something learn that there is no room left. Everyone else gets the 500 of any other error.
+      if (!me || route.method === "GET" || !isOutOfRoom(error)) throw error;
+      context.error = errorDetail(error);
+      throw new HttpError(507, NO_ROOM_LEFT);
+    } finally {
+      if (route.signIn !== "none") size.warn();
+    }
+  }
+
+  return { fetch: routeRequests({ routes, log: options.log, answer }) };
 }

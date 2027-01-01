@@ -480,7 +480,7 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
   const latest = latestRelease(server.releases, project.id, source.id);
   const serving = pin ?? latest;
   const newer = pin === null ? [] : releases.filter((r) => r.number > pin);
-  const url = `${location.origin}/glossaries/${project.id}/${source.id}.json`;
+  const url = `${location.origin}/api/v1/glossaries/${project.id}/${source.id}`;
   const label = sourceLabel(project, source.id);
   const setPin = (release: number | null) => void act(`/api/projects/${project.id}/pin`, { source: source.id, release });
   const readers = bundleReaders(server.serviceAccounts, project.id, source.id, server.retiredSources);

@@ -86,6 +86,8 @@ const otherTranslations = (value: unknown): string[] | undefined => {
 const optional = (value: unknown, at: string): string | undefined => (value === undefined || value === "" ? undefined : string(value, at));
 
 export const ID = /^[A-Za-z0-9_-]{1,100}$/;
+/** An entry's ref: its kind, and then an id, a language or a layer's three. */
+export const REF = /^[a-z]+:[A-Za-z0-9_:-]{1,300}$/;
 
 export const id = (value: unknown, at: string): string => {
   const s = string(value, at, 100);

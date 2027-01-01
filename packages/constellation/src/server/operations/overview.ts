@@ -3,7 +3,6 @@ import { PERMISSIONS } from "../../model.js";
 import { MODEL_LIMIT_KEYS } from "../../models.js";
 import { openCodes } from "../../translation/codes.js";
 import type { ConstellationOverview } from "../handler.js";
-import { json } from "../http.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer, refusals } from "./operation.js";
 import {
@@ -197,6 +196,6 @@ export const overviewOperations = [
       ...refusals("SIGN_IN_REQUIRED"),
       500: errorAnswer("Something went wrong."),
     },
-    handle: async ({ me }, services) => json(await services.overview(me)),
+    handle: ({ me }, { overview }) => overview(me),
   }),
 ];

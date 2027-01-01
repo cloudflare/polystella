@@ -117,10 +117,7 @@ export const translationRequestSchema = z.strictObject({
         .string()
         .max(MAX_DOCUMENT_CONTEXT)
         .optional()
-        .describe(
-          "A note about the whole content, such as what it is and who reads it. Never translated or returned. " +
-            "The limit counts UTF-16 units, so an emoji takes two or more.",
-        ),
+        .describe("A note about the whole content, such as what it is and who reads it. Never translated or returned."),
       hints: z
         .record(z.string(), z.string())
         .optional()
@@ -137,7 +134,7 @@ export const translationRequestSchema = z.strictObject({
     .optional()
     .describe(
       "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over " +
-        "placeholders, preferred translations or terms that must not be translated. The limit counts UTF-16 units.",
+        "placeholders, preferred translations or terms that must not be translated.",
     ),
   model: z
     .strictObject({

@@ -1592,10 +1592,10 @@
             "name": "ref",
             "in": "path",
             "required": true,
-            "description": "The draft's ref, such as term:t2, percent-encoded.",
+            "description": "The draft's ref, such as term:t2.",
             "schema": {
               "type": "string",
-              "pattern": "^[^/]+$"
+              "pattern": "^[a-z]+:[A-Za-z0-9_:-]{1,300}$"
             }
           }
         ],
@@ -1640,43 +1640,6 @@
                     "version": "2222222222222222"
                   },
                   "overrides": null
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The request isn't valid. error says what.",
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/X-Request-Id"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "error": {
-                      "type": "string",
-                      "description": "What went wrong, in words."
-                    },
-                    "code": {
-                      "type": "string",
-                      "description": "New codes may be added, so accept others. Known codes:\n\n- `INVALID_REQUEST`: The request isn't valid. error says what.",
-                      "x-extensible-enum": [
-                        "INVALID_REQUEST"
-                      ]
-                    },
-                    "requestId": {
-                      "type": "string",
-                      "description": "The same as the X-Request-Id header."
-                    }
-                  },
-                  "required": [
-                    "error",
-                    "code",
-                    "requestId"
-                  ]
                 }
               }
             }
@@ -1791,7 +1754,7 @@
             "description": "The request's id.",
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9-]+$"
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
             }
           }
         ],

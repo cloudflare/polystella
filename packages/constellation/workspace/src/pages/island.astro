@@ -1,0 +1,13 @@
+---
+import { Text } from "@cloudflare/kumo";
+
+import { LanguageMenu } from "../components/LanguageMenu";
+import Page from "../layouts/Page.astro";
+---
+
+<Page title="Sample island">
+  <main class="flex flex-col items-start gap-4 p-4">
+    <Text variant="heading1" as="h1">Sample island</Text>
+    <LanguageMenu client:load />
+  </main>
+</Page>

@@ -292,6 +292,9 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
 export const PERMISSIONS = ["translate", "glossary:read", "glossary:draft", "usage:read"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
+/** For background jobs of other callers. No grant can hold them yet, because no route checks them: then they join `PERMISSIONS`. */
+export type JobPermission = "jobs:read" | "jobs:manage";
+
 /** A service account grant: the people scope, each part allowing "*", and what the account may do there. */
 export interface AccountGrant extends PublishGrant {
   permissions: Permission[];
@@ -319,10 +322,15 @@ export const accountGrantProblem = (g: AccountGrant): string | null =>
     : null;
 
 /** Whether an enabled account may do `permission` in `scope`, counting only the grants that list it. */
-export const accountCan = (account: ServiceAccount, permission: Permission, scope: Scope, retired: RetiredSource[]): boolean =>
+export const accountCan = (
+  account: ServiceAccount,
+  permission: Permission | JobPermission,
+  scope: Scope,
+  retired: RetiredSource[],
+): boolean =>
   !account.disabled &&
   canPublish(
-    account.grants.filter((g) => g.permissions.includes(permission)),
+    account.grants.filter((g) => g.permissions.some((p) => p === permission)),
     scope,
     retired,
   );

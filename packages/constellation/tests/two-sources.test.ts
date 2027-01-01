@@ -16,7 +16,7 @@ defineTwoSourcesScenario(
     translateSegments,
     async loadBundle(body, locales) {
       const loaded = await loadGlossariesWithSources({
-        config: { locales, glossary: { bundle: { url: "https://constellation.test/glossaries/bookshop/source.json" } } },
+        config: { locales, glossary: { bundle: { url: "https://constellation.test/api/v1/glossaries/bookshop/source" } } },
         fetch: async () => new Response(body),
         logger: { info: () => undefined, warn: () => undefined },
       });

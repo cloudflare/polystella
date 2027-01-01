@@ -1,4 +1,5 @@
 import { Validator } from "@seriousme/openapi-schema-validator";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
@@ -60,8 +61,8 @@ describe("the OpenAPI document", () => {
     for (const [method, template, path, status] of [
       ["post", "/api/v1/translate", "/api/v1/translate", 200],
       ["post", "/api/v1/translate", "/api/v1/translate", 504],
-      ["get", "/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json", 200],
-      ["get", "/glossaries/{project}/{source}@{release}.json", "/glossaries/bookshop/default@3.json", 200],
+      ["get", "/api/v1/glossaries/{project}/{source}", "/api/v1/glossaries/bookshop/default", 200],
+      ["get", "/api/v1/glossaries/{project}/{source}/releases/{release}", "/api/v1/glossaries/bookshop/default/releases/3", 200],
     ] as const) {
       const operation = paths[template]?.[method];
       const example = operation?.responses[status]?.content["application/json"].example;
@@ -145,6 +146,12 @@ describe("the workspace document", () => {
     expect(JSON.stringify(workspace)).not.toContain("date-time");
   });
 
+  it("lets no answer but 404 and 405 through for a name the parameter's pattern refuses", async () => {
+    const sent = new Request("https://constellation.test/api/drafts/discard");
+    expect(await problemsOf(sent, new Response(null, { status: 405 }))).toEqual([]);
+    expect(await problemsOf(sent, Response.json({}))).toEqual([expect.stringContaining("a name the document refuses")]);
+  });
+
   it("has an example of every answer that works, which fits its schema", async () => {
     type Content = Record<string, { example?: unknown; schema: object } | undefined>;
     type Operation = { responses: Record<string, { content: Content; headers: object }> };
@@ -154,12 +161,12 @@ describe("the workspace document", () => {
       const content = get.responses["200"]?.content;
       const file = content?.["*/*"];
       if (file) {
-        expect(typeof file.example, path).toBe("string");
+        expect(new Ajv2020({ strict: false }).validate(file.schema, file.example), path).toBe(true);
         continue;
       }
       const example = content?.["application/json"]?.example;
       expect(example, path).toBeDefined();
-      const sent = new Request(`https://constellation.test${path.replace(/\{\w+\}/g, "x")}`);
+      const sent = new Request(`https://constellation.test${path.replace("{ref}", "term:t2").replace(/\{\w+\}/g, "x")}`);
       const answer = Response.json(example, { headers: { "x-request-id": "any" } });
       expect(await problemsOf(sent, answer), path).toEqual([]);
       // Or a path the checker doesn't match would pass whatever it answered.

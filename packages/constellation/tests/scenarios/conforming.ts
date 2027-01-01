@@ -38,13 +38,7 @@ export function closed(node: unknown): unknown {
 
 const PATHS = DOCUMENTS.flatMap((document) =>
   Object.entries(document.paths).map(([template, operations]) => ({
-    // A name before a dot or an @ stops there, or the latest bundle's path would take a numbered one too.
-    pattern: new RegExp(
-      `^${template
-        .replaceAll(".", "\\.")
-        .replace(/\{(\w+)\}(?=[\\@])/g, "(?<$1>[^/@.]+)")
-        .replace(/\{(\w+)\}/g, "(?<$1>[^/]+)")}$`,
-    ),
+    pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{(\w+)\}/g, "(?<$1>[^/]+)")}$`),
     operations,
     document,
     closedSchemas: closed(document.components.schemas),
@@ -62,21 +56,25 @@ function mismatch(schema: object, value: unknown, schemas: unknown, kind: string
   return validate(value) ? [] : [`${ajv.errorsText(validate.errors)} in ${JSON.stringify(value)?.slice(0, 1_000)}`];
 }
 
+/** Whether the path's names are ones the operation's parameters allow, which `discard` isn't for a draft's ref. */
+function fits({ parameters = [] }: Operation, names: Record<string, string>): boolean {
+  return Object.entries(names).every(([name, sent]) => {
+    const allowed = parameters.find((parameter) => parameter.in === "path" && parameter.name === name)?.schema.pattern;
+    try {
+      return new RegExp(allowed ?? "").test(decodeURIComponent(sent));
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** The path a request is for in either document, and its operation there. */
 function documented(request: Request, paths = PATHS) {
   const { pathname } = new URL(request.url);
   const method = request.method.toLowerCase();
-  // With a name that the document says can't be one, it's no such path.
-  const isNamed = (operation: Operation, names: Record<string, string> = {}): boolean =>
-    (operation.parameters ?? []).every(
-      ({ name, in: place, schema }) => place !== "path" || new RegExp(`^(?:${schema.pattern ?? ".+"})$`).test(names[name] ?? ""),
-    );
-  const path = paths.find(({ pattern, operations }) => {
-    const found = pattern.exec(pathname);
-    return found && operations[method] && isNamed(operations[method], found.groups);
-  });
+  const path = paths.find(({ pattern, operations }) => pattern.test(pathname) && operations[method]);
   const operation = path?.operations[method];
-  return path && operation ? { ...path, operation } : undefined;
+  return path && operation ? { ...path, operation, fits: fits(operation, path.pattern.exec(pathname)?.groups ?? {}) } : undefined;
 }
 
 /** Why a request the app accepted, or its answer, isn't what the document says. `sent` is a copy of the request. */
@@ -87,6 +85,8 @@ export async function problemsOf(sent: Request, response: Response, paths = PATH
   if (!found) return [];
   const { operation, document, closedSchemas } = found;
   const where = `${sent.method} ${pathname} answered ${response.status}`;
+  // No route takes such a name, as for GET /api/drafts/discard, which only looks like a draft's address.
+  if (!found.fits) return response.status === 404 || response.status === 405 ? [] : [`${where}, for a name the document refuses`];
   const declared = operation.responses[response.status];
   if (!declared) return [`${where}, a status the document doesn't have`];
   const headers = Object.keys(declared.headers).map((name) => name.toLowerCase());
@@ -135,7 +135,8 @@ export function conforming(create: typeof createConstellation, only?: "workspace
     return {
       async fetch(request) {
         // Only a documented body is read again. Cloning any other would change how an endless one is read.
-        const sent = documented(request, paths)?.operation.requestBody ? request.clone() : request;
+        const found = documented(request, paths);
+        const sent = found?.fits && found.operation.requestBody ? request.clone() : request;
         const response = await app.fetch(request);
         problems.push(...(await problemsOf(sent, response.clone(), paths)));
         return response;

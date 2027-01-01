@@ -1,6 +1,5 @@
 import * as z from "zod";
-import { json } from "../http.js";
-import { type WorkspaceSummary, workspaceSummary } from "../overview.js";
+import type { WorkspaceSummary } from "../overview.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer, refusals } from "./operation.js";
 import { contentSource, describes, marks, project, sourcesWithEntries } from "./schemas.js";
@@ -49,6 +48,6 @@ export const workspaceOperations = [
       ...refusals("SIGN_IN_REQUIRED"),
       500: errorAnswer("Something went wrong."),
     },
-    handle: async ({ me }, { db, isAdmin }) => json(await workspaceSummary(db, me, isAdmin(me.email))),
+    handle: ({ me }, { workspace }) => workspace(me),
   }),
 ];

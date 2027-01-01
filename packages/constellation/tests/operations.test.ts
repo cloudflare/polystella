@@ -7,16 +7,16 @@ import type { Person } from "../src/model.js";
 import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { MAX_BODY_BYTES } from "../src/server/http.js";
-import { openapiDocument } from "../src/server/openapi.js";
+import { WORKSPACE, openapiDocument } from "../src/server/openapi.js";
 import { OPERATIONS } from "../src/server/operations/index.js";
+import { type Operation, type Route, defineOperation } from "../src/server/operations/operation.js";
 import { TRANSLATION_STATUS } from "../src/server/operations/translate.js";
-import { type Operation, defineOperation } from "../src/server/operations/operation.js";
-import { operationRouter } from "../src/server/operations/router.js";
-import { routeNames } from "../src/server/request-log.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../src/translation/limits.js";
-import { type Sent, harness, headerIdentity } from "./scenarios/route-harness.js";
+import { routesOf, withRoutes } from "./routes-of.js";
+import { ROUTE_PATHS } from "./scenarios/request-log.js";
+import { type Sent, harness } from "./scenarios/route-harness.js";
 
-// How the defined routes answer on both hosts, HEAD and storage that is down included, is in tests/scenarios/route-table.ts.
+// How the routes answer on both hosts, HEAD and storage that is down included, is in tests/scenarios/route-table.ts.
 
 const host = (create: typeof createConstellation) =>
   harness({
@@ -27,36 +27,20 @@ const host = (create: typeof createConstellation) =>
     storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }),
   });
 
-/** One request per operation that reaches it, a POST with `{}` as its body. */
-const PATHS: Record<string, string> = {
-  translate: "/api/v1/translate",
-  getGlossaryBundle: "/glossaries/bookshop/default.json",
-  getGlossaryBundleRelease: "/glossaries/bookshop/default@1.json",
-  getHealth: "/health",
-  getReadiness: "/ready",
-  getWorkspace: "/api/workspace",
-  getOverview: "/api/overview",
-  getGlossary: "/api/glossary",
-  getSameText: "/api/glossary/same",
-  exportGlossary: "/api/export",
-  getRuleOverrides: "/api/rules/tone/overrides",
-  getDraftList: "/api/drafts",
-  getDraft: "/api/drafts/dnt:d2",
-  getRequest: "/api/requests/abc",
-  createServiceAccountRequest: "/api/v1/requests",
-  withdrawServiceAccountRequest: "/api/v1/requests/abc/withdraw",
-  getOpenApiDocument: "/api/v1/openapi.json",
-};
-
+const ADDRESSES = new Map(ROUTE_PATHS);
 const JSON_TYPE = { "content-type": "application/json" };
 const ADMIN = { "x-test-person": "inger@example.com" };
 
-const requestTo = ({ id, method }: Operation, headers: Record<string, string>, body: Sent["body"] = "{}"): Sent =>
-  method === "GET"
-    ? { path: String(PATHS[id]), headers }
-    : { method, path: String(PATHS[id]), headers: { ...JSON_TYPE, ...headers }, body };
+/** A request that reaches a route, a POST with `{}` as its body. */
+const requestTo = ({ method, path }: Route, headers: Record<string, string>, body: Sent["body"] = "{}"): Sent => ({
+  method,
+  path: String(ADDRESSES.get(path)),
+  ...(method === "GET" ? { headers } : { headers: { ...JSON_TYPE, ...headers }, body }),
+});
 
-/** An app whose every definition went through `change`. */
+const operationOf = (id: string) => OPERATIONS.find((operation) => operation.id === id) as Operation;
+
+/** An app with a model, whose every operation went through `change`. */
 async function changedApp(change: (operation: Operation) => unknown) {
   vi.resetModules();
   vi.doMock("../src/server/operations/index.js", () => ({ OPERATIONS: OPERATIONS.map(change) }));
@@ -65,25 +49,23 @@ async function changedApp(change: (operation: Operation) => unknown) {
     models: { available: [{ id: "alpha" }] },
     translator: (modelId) => ({ modelId, translate: () => Promise.reject(new Error("no model is called here")) }),
   });
-  // Seeded by the app as it really is: a changed definition can take the path of a request that seeding sends.
-  const unchanged = createConstellation({
-    db: h.db,
-    snapshots: h.snapshots,
-    admins: [ADMIN["x-test-person"]],
-    identity: headerIdentity,
-    log: () => {},
-  });
-  return { h, app, account: { authorization: `Bearer ${(await h.seed(unchanged)).key}` } };
+  // Seeded by another app: a changed definition can take the address of a request that seeding sends.
+  const { key } = await h.seed(host(createConstellation).app({ db: h.db, snapshots: h.snapshots }));
+  return { h, app, account: { authorization: `Bearer ${key}` } };
 }
 
-/** What each operation answers a signed-out caller, a service account and an admin once `change` has changed every definition. */
-async function answersWith(change: (operation: Operation) => unknown): Promise<string[]> {
-  const { h, app, account } = await changedApp(change);
+/** What every route answers a signed-out caller, a service account and an admin once `change` has changed every definition. */
+async function answersWith(change: (route: Route) => unknown): Promise<string[]> {
+  const h = host(await withRoutes(change));
+  // Another app fills the storage, because the changed one may let nobody in.
+  const { key } = await h.seed(host(createConstellation).app({ db: h.db, snapshots: h.snapshots }));
+  const app = h.app();
+  const callers = { signedOut: {}, account: { authorization: `Bearer ${key}` }, admin: ADMIN };
   const lines: string[] = [];
-  for (const operation of OPERATIONS) {
-    for (const [caller, headers] of Object.entries({ signedOut: {}, account, admin: ADMIN })) {
+  for (const route of await routesOf({ identity: async () => null })) {
+    for (const [caller, headers] of Object.entries(callers)) {
       await h.forget();
-      lines.push(`${operation.id} ${caller}: ${(await h.ask(app, requestTo(operation, headers))).line}`);
+      lines.push(`${route.method} ${route.path} ${caller}: ${(await h.ask(app, requestTo(route, headers))).line}`);
     }
   }
   return lines;
@@ -94,11 +76,19 @@ afterEach(() => {
   vi.resetModules();
 });
 
-describe("operation definitions", () => {
-  it("each have an id of their own and a sign-in rule", () => {
+describe("route definitions", () => {
+  it("each have a sign-in rule, and an operation an id of its own", async () => {
     expect(new Set(OPERATIONS.map(({ id }) => id)).size).toBe(OPERATIONS.length);
-    for (const { id, signIn } of OPERATIONS) expect(["none", "person", "serviceAccount"], id).toContain(signIn);
-    expect(Object.keys(PATHS)).toEqual(OPERATIONS.map(({ id }) => id));
+    for (const { path, signIn } of await routesOf()) {
+      expect(["none", "person", "serviceAccount"], path).toContain(signIn);
+      // A name is a whole part, which is all the router can read.
+      expect(path).toMatch(/^(\/([a-z0-9.-]+|\{\w+\}))+$/);
+    }
+  });
+
+  it("are the only one for their method and path, whatever the names in it are called", async () => {
+    const addresses = (await routesOf()).map(({ method, path }) => `${method} ${path.replace(/\{\w+\}/g, "{}")}`);
+    expect(addresses.filter((address, i) => addresses.indexOf(address) !== i)).toEqual([]);
   });
 
   it("don't compile without a sign-in rule, or without saying what a name in the path may be", () => {
@@ -111,6 +101,8 @@ describe("operation definitions", () => {
     defineOperation({ ...rest, path: "/health", params: {}, signIn: "person", handle: forPeople });
     // @ts-expect-error nobody has to sign in, so there may be no `me`
     defineOperation({ ...rest, path: "/health", params: {}, signIn: "none", handle: forPeople });
+    // @ts-expect-error a POST has to say whether it takes a body
+    defineOperation({ ...rest, method: "POST", path: "/x", params: {}, signIn: "person" });
   });
 
   it("don't compile as a POST that doesn't say what it reads, or with a time limit that nothing enforces", () => {
@@ -119,8 +111,8 @@ describe("operation definitions", () => {
     defineOperation({ ...rest, method: "POST", body: "none", signIn: "person", handle });
     // @ts-expect-error no body
     defineOperation({ ...rest, method: "POST", signIn: "person", handle });
-    // @ts-expect-error HEAD would run it
-    defineOperation({ ...rest, method: "POST", body: "none", head: true, signIn: "person", handle });
+    // @ts-expect-error the document can't say what it takes
+    defineOperation({ ...rest, method: "POST", body: {}, signIn: "person", handle });
     // @ts-expect-error a GET has none
     defineOperation({ ...rest, method: "GET", body: { schema: z.object({}) }, signIn: "person", handle });
     // @ts-expect-error only service accounts have one
@@ -134,74 +126,35 @@ describe("operation definitions", () => {
     // Doesn't compile, and still reaches no handler.
     [undefined, []],
   ])("run only for whom their sign-in rule lets in, whatever their path: %s", async (signIn, letIn) => {
-    const answers = await answersWith((operation) => ({ ...operation, signIn, handle: async () => Response.json({}, { status: 299 }) }));
-    expect(answers).toHaveLength(OPERATIONS.length * 3);
+    const answers = await answersWith((route) => ({ ...route, signIn, handle: async () => Response.json({}, { status: 299 }) }));
+    const routes = [...new Set(answers.map((line) => line.split(" ").slice(0, 2).join(" ")))];
+    expect(routes.length).toBeGreaterThan(30);
+    expect(answers).toHaveLength(routes.length * 3);
     const ran = answers.filter((line) => line.includes(": 299 ")).map((line) => line.split(":")[0]);
-    expect(ran).toEqual(OPERATIONS.flatMap(({ id }) => letIn.map((caller) => `${id} ${caller}`)));
+    // Translation is off in this app, which its own check says before the handler runs.
+    const offered = routes.filter((route) => route !== "POST /api/v1/translate");
+    expect(ran).toEqual(offered.flatMap((route) => letIn.map((caller) => `${route} ${caller}`)));
   });
 
   it("give the same access whatever their audience", async () => {
-    const usual = await answersWith((operation) => operation);
-    expect(usual.filter((line) => line.includes(": 200 "))).toHaveLength(16);
+    const usual = await answersWith((route) => route);
+    expect(usual.filter((line) => line.includes(": 200 "))).not.toHaveLength(0);
     for (const audience of ["public", "workspace", "undocumented"])
-      expect(await answersWith((operation) => ({ ...operation, audience })), audience).toEqual(usual);
+      expect(await answersWith((route) => ("audience" in route ? { ...route, audience } : route)), audience).toEqual(usual);
   });
 
-  it("are found by the whole path, with each name as it was sent", () => {
-    const find = operationRouter(OPERATIONS);
-    const found = (path: string) => [find("GET", path)?.operation.id, find("GET", path)?.params];
-    const names = { project: "bookshop", source: "help" };
-    expect(found("/glossaries/bookshop/help.json")).toEqual(["getGlossaryBundle", names]);
-    expect(found("/glossaries/bookshop/help@12.json")).toEqual(["getGlossaryBundleRelease", { ...names, release: "12" }]);
-    for (const path of ["help@.json", "help@x.json", "help@1@2.json", "helpXjson"]) {
-      expect(find("GET", `/glossaries/bookshop/${path}`), path).toBeUndefined();
-    }
-    expect(routeNames(OPERATIONS.map(({ path }) => path))("/glossaries/bookshop/helpXjson")).toBe("other");
-    const loose = OPERATIONS.map((operation) => ({ ...operation, params: { rule: /[^/]+/g } })).filter(
-      ({ id }) => id === "getRuleOverrides",
-    );
-    expect(operationRouter(loose)("GET", "/api/rules/a%2Fb%20c/overrides")?.params).toEqual({ rule: "a%2Fb%20c" });
-  });
-
-  it("refuse a very long path quickly, in the log too", () => {
-    const path = `/glossaries/bookshop/${"@".repeat(200_000)}`;
-    const start = performance.now();
-    expect(operationRouter(OPERATIONS)("GET", path)).toBeUndefined();
-    expect(routeNames(OPERATIONS.map(({ path }) => path))(path)).toBe("other");
-    expect(performance.now() - start).toBeLessThan(1000);
-  });
-
-  it("hand their handler the request itself, and what it throws gets the usual 500 and log", async () => {
-    let thrown: unknown;
+  it("hand their handler the request itself", async () => {
     const handed: Request[] = [];
-    const { h, app, account } = await changedApp((operation) => ({
-      ...operation,
-      handle: async ({ request }: { request: Request }) => {
-        handed.push(request);
-        throw thrown;
-      },
+    const create = await withRoutes((route) => ({
+      ...route,
+      handle: async ({ request }: { request: Request }) => (handed.push(request), new Response()),
     }));
-    // One operation for each sign-in rule, and one with a time limit.
-    for (const [id, headers] of [
-      ["getHealth", {}],
-      ["getGlossaryBundle", account],
-      ["getRuleOverrides", ADMIN],
-      ["translate", account],
-    ] as const) {
-      for (const [value, logged] of [
-        [new TypeError("it broke"), "TypeError: it broke"],
-        ["not an error", "Something that isn't an Error was thrown"],
-      ] as const) {
-        thrown = value;
-        const { method, path, ...init } = requestTo(OPERATIONS.find((o) => o.id === id) as Operation, headers);
-        const request = new Request(`https://constellation.test${path}`, { method: method ?? "GET", headers, ...(init as RequestInit) });
-        const response = await app.fetch(request);
-        expect(handed.at(-1), id).toBe(request);
-        expect([response.status, await response.json()], id).toMatchObject([500, { error: "Something went wrong" }]);
-        expect(h.records.at(-1)?.error, id).toContain(logged);
-      }
+    const app = create({ db: sqlite(), snapshots: memorySnapshots(), admins: ["a@b.c"], identity: async () => ({ email: "a@b.c" }) });
+    for (const path of ["/health", "/api/rules/tone/overrides"]) {
+      const request = new Request(`https://constellation.test${path}`);
+      await app.fetch(request);
+      expect(handed.at(-1)).toBe(request);
     }
-    expect(handed).toHaveLength(8);
   });
 
   describe("for service accounts", () => {
@@ -220,7 +173,7 @@ describe("operation definitions", () => {
             }
           : operation,
       );
-      return { ...changed, started, sent: requestTo(OPERATIONS.find(({ id }) => id === ID) as Operation, changed.account) };
+      return { ...changed, started, sent: requestTo(operationOf(ID), changed.account) };
     }
 
     it.each(["sign-in", "the body"])("that are timed answer without waiting for %s, and never reach their handler", async (hangs) => {
@@ -272,7 +225,7 @@ describe("operation definitions", () => {
       expect(started).toEqual([]);
     });
 
-    it.each([true, undefined] as const)("get the time the app started on them, before the migration only when timed: %s", async (timed) => {
+    it.each([true, undefined] as const)("get the time the app started on them, before the migration, timed or not: %s", async (timed) => {
       const { h, started, sent } = await one(timed);
       let migrating = 0;
       const tick = (sql: string) => {
@@ -288,7 +241,7 @@ describe("operation definitions", () => {
       try {
         const began = Date.now();
         expect((await h.ask(app, sent)).status).toBe(299);
-        expect(started).toEqual([timed ? began : began + 1000]);
+        expect(started).toEqual([began]);
       } finally {
         vi.useRealTimers();
       }
@@ -337,7 +290,12 @@ describe("operation definitions", () => {
       }));
       const callers = { signedOut: {}, account, admin: ADMIN };
       const send = (id: string, caller: keyof typeof callers, body: Sent["body"], headers: Record<string, string> = JSON_TYPE) =>
-        h.ask(app, { method: "POST", path: String(PATHS[id]), headers: { ...headers, ...callers[caller] }, body });
+        h.ask(app, {
+          method: "POST",
+          path: String(ADDRESSES.get(operationOf(id).path)),
+          headers: { ...headers, ...callers[caller] },
+          body,
+        });
       return { handed, send };
     };
     /** A body that counts how often it is asked for more. */
@@ -416,26 +374,6 @@ describe("operation definitions", () => {
       expect([asked.times, handed]).toEqual([0, []]);
     });
   });
-
-  it("answer HEAD only where they say so", () => {
-    const answering = (operations: readonly Operation[]) => {
-      const find = operationRouter(operations);
-      return OPERATIONS.filter(({ id }) => find("HEAD", String(PATHS[id]))?.operation.id === id).map(({ id }) => id);
-    };
-    expect(answering(OPERATIONS)).toEqual(["getHealth", "getReadiness", "getOpenApiDocument"]);
-    expect(answering(OPERATIONS.map((operation) => ({ ...operation, head: true }) as Operation))).toEqual(OPERATIONS.map(({ id }) => id));
-  });
-
-  it("keep the body of a HEAD answer, whose length Workers send as Content-Length", async () => {
-    const app = createConstellation({ db: sqlite(), snapshots: memorySnapshots(), admins: ["a@b.c"], identity: async () => null });
-    for (const [path, status] of [
-      ["/health", "ok"],
-      ["/ready", "ready"],
-    ]) {
-      const response = await app.fetch(new Request(`https://constellation.test${path}`, { method: "HEAD" }));
-      expect(await response.json()).toEqual({ status });
-    }
-  });
 });
 
 describe("what operations say they answer", () => {
@@ -471,10 +409,25 @@ describe("what operations say they answer", () => {
     expect(Object.keys(components.schemas)).toEqual(["ErrorAnswer"]);
   });
 
+  it("is built anew each time, so that one document's schemas never reach or miss another", () => {
+    const health = OPERATIONS.filter(({ id }) => id === "getHealth" || id === "getReadiness");
+    const all = openapiDocument(OPERATIONS);
+    const before = JSON.stringify(all);
+    expect(Object.keys(openapiDocument(health).components.schemas)).toEqual(["ErrorAnswer"]);
+    expect(JSON.stringify(openapiDocument(OPERATIONS))).toBe(before);
+    expect(JSON.stringify(all)).toBe(before);
+  });
+
   it("stays a valid document with every operation, and with two methods on one path", async () => {
-    const create = OPERATIONS.find(({ id }) => id === "createServiceAccountRequest") as Operation;
+    const create = operationOf("createServiceAccountRequest");
     const list = { ...create, id: "listRequests", method: "GET", body: undefined } as Operation;
-    const document = openapiDocument([...OPERATIONS, list]);
+    // Both documents' ways to sign in, since this one lists the operations of both.
+    const securitySchemes = { ...openapi.components.securitySchemes, ...WORKSPACE.securitySchemes };
+    const document = openapiDocument([...OPERATIONS, list], { ...WORKSPACE, securitySchemes });
+    const named = Object.values(document.paths).flatMap((methods) =>
+      Object.values(methods as Record<string, { security: object[] }>).flatMap(({ security }) => security.flatMap(Object.keys)),
+    );
+    expect(Object.keys(document.components.securitySchemes)).toEqual(expect.arrayContaining(named));
     expect(Object.keys(document.paths["/api/v1/requests"] ?? {})).toEqual(["post", "get"]);
     const validator = new Validator();
     expect(await validator.validate(structuredClone(document))).toEqual({ valid: true });
@@ -486,7 +439,7 @@ describe("what operations say they answer", () => {
     const answer = (schema: z.ZodType) => ({ description: "A job.", schema: schema.meta({ id: "Job" }) });
     const document = (schema: z.ZodType) => () => {
       const answers = { 200: answer(z.object({ id: z.string() })), 404: answer(schema) };
-      return openapiDocument([{ ...(OPERATIONS.find(({ id }) => id === "getHealth") as Operation), answers }]);
+      return openapiDocument([{ ...operationOf("getHealth"), answers }]);
     };
     expect(document(z.object({ id: z.string() }))).not.toThrow();
     expect(document(z.object({ id: z.number() }))).toThrow("Two different schemas have the id Job");
@@ -494,9 +447,8 @@ describe("what operations say they answer", () => {
 
   it("keeps a field whose name is a word of JSON Schema", () => {
     const fields = z.object({ propertyNames: z.string(), items: z.literal(false), description: z.string(), minimum: z.int() });
-    const [health] = OPERATIONS.filter(({ id }) => id === "getHealth");
     const answers = { 200: { description: "Odd names.", schema: fields.meta({ id: "Odd" }) } };
-    const { components } = openapiDocument([{ ...(health as Operation), answers }]);
+    const { components } = openapiDocument([{ ...operationOf("getHealth"), answers }]);
     expect(components.schemas.Odd).toEqual({
       type: "object",
       properties: {
@@ -524,10 +476,11 @@ describe("what operations say they answer", () => {
     const statuses: Record<string, number[]> = {};
     const check = async (id: string, sent: Sent) => {
       const { status, body } = await h.ask(app, sent);
-      const operation = OPERATIONS.find((o) => o.id === id);
+      const operation = operationOf(id);
       (statuses[id] ??= []).push(status);
-      expect(operation?.answers[status]?.schema.parse(body), `${id} ${status}`).toEqual(body);
-      if (status === 200 && operation?.body && operation.body !== "none") operation.body.schema.parse(JSON.parse(String(sent.body)));
+      expect(operation.answers[status]?.schema.parse(body), `${id} ${status}`).toEqual(body);
+      if (status === 200 && operation.method === "POST" && operation.body !== "none")
+        operation.body.schema.parse(JSON.parse(String(sent.body)));
       return body;
     };
     await check("getRuleOverrides", { path: "/api/rules/tone/overrides", headers: ADMIN });
@@ -539,7 +492,8 @@ describe("what operations say they answer", () => {
     await check("createServiceAccountRequest", post("/api/v1/requests", { items }));
     await check("createServiceAccountRequest", { ...post("/api/v1/requests", {}), headers: { ...account, "content-type": "text/plain" } });
     const withdraw = `/api/v1/requests/${String(id)}/withdraw`;
-    await check("withdrawServiceAccountRequest", post(withdraw, {}));
+    const encoded = withdraw.replace(String(id), `%${String(id).charCodeAt(0).toString(16)}${String(id).slice(1)}`);
+    await check("withdrawServiceAccountRequest", post(encoded, {}));
     await check("withdrawServiceAccountRequest", post(withdraw, {}));
     await check("withdrawServiceAccountRequest", post("/api/v1/requests/abc/withdraw", {}));
     await check("withdrawServiceAccountRequest", post(withdraw, {}, {}));

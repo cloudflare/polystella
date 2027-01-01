@@ -2,7 +2,7 @@
 // built package with D1.
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { type Entity, type Scope, entityRef, findConflicts } from "../../src/index.js";
+import { type Entity, INFLECTION_SCOPE, type Scope, entityRef, findConflicts } from "../../src/index.js";
 import type { DraftList, FullDraft, Headline } from "../../src/server/drafts.js";
 import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import type { DraftsPreview } from "../../src/server/preview.js";
@@ -336,25 +336,42 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       expect(await overrides("term:at-www")).toBeNull();
     });
 
-    it("says when a draft is gone, and that a broken address is broken", async () => {
+    it("opens a draft of every kind, with the longest id it can have", async () => {
+      const long = (c: string) => `-_${c.repeat(98)}`;
+      const locale = "de-Latn-DE-1996-u-co-phonebk";
+      const shop = project(long("P"), [locale], {
+        sources: [
+          { id: "default", name: "Default" },
+          { id: long("s"), name: "Help" },
+        ],
+      });
+      await save({ kind: "project", value: shop });
+      const narrow: Scope = { project: shop.id, source: long("s"), locale };
+      const entities: Entity[] = [
+        aRule(long("r"), narrow),
+        aTerm(long("t"), narrow, "Cart"),
+        { kind: "dnt", value: dnt(long("d"), narrow, "Acme") },
+        { kind: "marker", value: marker(long("m"), narrow, "terms", "Cart", "off") },
+        { kind: "readme", value: { scope: narrow, body: "Hello" } },
+        { kind: "inflection", value: { language: "pt", scope: INFLECTION_SCOPE, words: [["livro", "livros"]] } },
+      ];
+      await save(...entities);
+      for (const entity of entities) expect((await full(entityRef(entity))).body.draft?.after, entity.kind).toMatchObject(entity);
+      expect((await full(`project:${shop.id}`)).body.draft.after).toMatchObject({ kind: "project", value: { id: shop.id } });
+    });
+
+    it("says when a draft is gone, and that no draft has a broken address", async () => {
       expect(await full("rule:gone")).toMatchObject({ status: 404, body: { error: "This draft is no longer there." } });
-      expect((await call("/api/drafts/%E0%A4%A")).status).toBe(400);
-      expect((await call("/api/drafts/%")).status).toBe(400);
-      const odd: Entity = { kind: "dnt", value: dnt("a/b?c#d%20é", GLOBAL, "Acme") };
-      await db.batch([
-        {
-          sql: "INSERT INTO drafts (ref, id, scope, after, by, at) VALUES (?, 'x', ?, ?, 'a', '1')",
-          params: [entityRef(odd), JSON.stringify(GLOBAL), JSON.stringify(odd)],
-        },
-      ]);
-      expect((await full(entityRef(odd))).body.draft.after).toEqual(odd);
+      for (const broken of ["%E0%A4%A", "%", "rule%3Agone%"]) {
+        expect(await call(`/api/drafts/${broken}`)).toMatchObject({ status: 404, body: { error: "Not found" } });
+      }
       await headlines("rule:gone");
       await list();
       expect(routes).toEqual([
         "/api/drafts/{ref} 404",
-        "/api/drafts/{ref} 400",
-        "/api/drafts/{ref} 400",
-        "/api/drafts/{ref} 200",
+        "other 404",
+        "other 404",
+        "other 404",
         "/api/drafts/headlines 200",
         "/api/drafts 200",
       ]);
@@ -373,23 +390,13 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
         app.fetch(new Request("https://constellation.test/api/drafts/headlines", { method: "POST", ...init }));
       expect((await raw({ headers: { "content-type": "application/json" }, body: "{" })).status).toBe(400);
       expect((await raw({ body: '{"refs":["rule:tone"]}' })).status).toBe(415);
-      const addresses = [
-        "%",
-        "%ZZ",
-        "%ED%A0%80",
-        "%00",
-        "..%2F..",
-        "%2F",
-        "a".repeat(5000),
-        "rule%253Atone",
-        "headlines",
-        "discard",
-        "rule%3Atone%2F",
-      ];
+      const addresses = ["%", "%ZZ", "%ED%A0%80", "%00", "..%2F..", "%2F", "a".repeat(5000), "rule%253Atone", "rule%3Atone%2F"];
       for (const address of addresses) {
         const { status } = await call(`/api/drafts/${address}`);
-        expect([400, 404], address.slice(0, 40)).toContain(status);
+        expect(status, address.slice(0, 40)).toBe(404);
       }
+      // These two are addresses of their own, for a POST.
+      for (const other of ["headlines", "discard"]) expect((await call(`/api/drafts/${other}`)).status, other).toBe(405);
       expect(records.filter((record) => record.includes('"status":500'))).toEqual([]);
       expect(records.join("\n")).not.toMatch(/Secret/);
     });

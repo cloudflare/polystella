@@ -67,7 +67,8 @@ const EXAMPLE_BUNDLE = {
 } satisfies GlossaryBundle;
 
 const description =
-  "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.";
+  "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist. " +
+  "HEAD works too, and doesn't count as a download.";
 
 const paramDocs = { project: { description: "The project's id." }, source: { description: "The content source's id." } };
 
@@ -84,11 +85,10 @@ const answers = {
 };
 
 export const glossaryOperations = [
-  // First, because the log names both paths after the first one that fits.
   defineOperation({
     id: "getGlossaryBundle",
     method: "GET",
-    path: "/glossaries/{project}/{source}.json",
+    path: "/api/v1/glossaries/{project}/{source}",
     params: { project: ID, source: ID },
     paramDocs,
     summary: "Get the pinned or latest release of a glossary",
@@ -96,12 +96,12 @@ export const glossaryOperations = [
     audience: "public",
     signIn: "serviceAccount",
     answers,
-    handle: ({ caller, context, params }, { bundle }) => bundle(caller, context, params.project, params.source),
+    handle: (asked, { bundle }) => bundle(asked),
   }),
   defineOperation({
     id: "getGlossaryBundleRelease",
     method: "GET",
-    path: "/glossaries/{project}/{source}@{release}.json",
+    path: "/api/v1/glossaries/{project}/{source}/releases/{release}",
     params: { project: ID, source: ID, release: /^\d+$/ },
     paramDocs: { ...paramDocs, release: { schema: z.int().min(1) } },
     summary: "Get an exact release of a glossary",
@@ -109,6 +109,6 @@ export const glossaryOperations = [
     audience: "public",
     signIn: "serviceAccount",
     answers,
-    handle: ({ caller, context, params }, { bundle }) => bundle(caller, context, params.project, params.source, params.release),
+    handle: (asked, { bundle }) => bundle(asked),
   }),
 ];

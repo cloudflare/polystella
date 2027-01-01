@@ -57,7 +57,7 @@ export function line(cell: Cell, route: string, { writes = [], account = false }
 }
 
 /** The headers of every JSON answer, left out of a line. */
-const JSON_HEADERS = "cache-control: no-store; content-type: application/json; charset=utf-8";
+export const JSON_HEADERS = "cache-control: no-store; content-type: application/json; charset=utf-8";
 
 const WRITE = /^\s*(INSERT|UPDATE|DELETE)\s+(?:OR\s+\w+\s+)?(?:INTO\s+|FROM\s+)?(\w+)/i;
 const SIGNS: Record<string, string> = { INSERT: "+", UPDATE: "~", DELETE: "-" };
@@ -77,12 +77,10 @@ export interface Answered {
   headers: Headers;
   text: string;
   body: Record<string, unknown>;
-  /** A HEAD answer without a body, which is all a caller ever sees of one. */
-  bodiless: boolean;
 }
 
-/** Puts a HEAD answer's line together without its body, so a router that drops it passes too. */
-export const withoutBody = (text: string): string => text.replace(/^(\d+) (?:"[^"]*"(?: \[\w+\])?|\{[^}]*\})/, "$1");
+/** A GET's line as a HEAD has it: without the body. */
+export const withoutBody = (text: string): string => text.replace(/^(\d+) (?:"[^"]*"(?: \[\w+\])?|\{[^}]*\}|\(file\))/, "$1");
 
 /** Test sign-in: a header names the person, or the machine identity the deployment verified. */
 export const headerIdentity: ConstellationOptions["identity"] = async (request) => {
@@ -197,7 +195,6 @@ export function harness(host: RouteHost) {
       headers: response.headers,
       text,
       body: parsed,
-      bodiless: method === "HEAD" && text === "",
     };
   }
 

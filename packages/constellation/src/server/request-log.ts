@@ -6,7 +6,7 @@ import { HttpError } from "./parse.js";
 export interface RequestRecord {
   requestId: string;
   method: string;
-  /** The route's shape, such as "/api/service-accounts/{id}", or "other". */
+  /** The route's path as it is defined, such as "/api/service-accounts/{id}", or "other". Never the address, which can hold anything. */
   route: string;
   status: number;
   durationMs: number;
@@ -18,58 +18,13 @@ export interface RequestRecord {
 }
 
 /** What routes know about the request being answered, and may add to its record. */
-export type RequestContext = Pick<RequestRecord, "requestId" | "serviceAccountId" | "translation" | "error">;
+export type RequestContext = Pick<RequestRecord, "requestId" | "route" | "serviceAccountId" | "translation" | "error">;
 
 export type RequestLog = (record: RequestRecord) => void;
 
 const printRecord: RequestLog = (record) => console.log(JSON.stringify(record));
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
-
-// The routes without an operation definition.
-const ROUTES = [
-  "/api/auth/status",
-  "/api/auth/register/options",
-  "/api/auth/register/verify",
-  "/api/auth/sign-in/options",
-  "/api/auth/sign-in/verify",
-  "/api/auth/sign-out",
-  "/api/auth/links",
-  "/api/auth/revoke",
-  "/api/import",
-  "/api/drafts",
-  "/api/drafts/discard",
-  "/api/drafts/headlines",
-  "/api/preview",
-  "/api/publish",
-  "/api/requests",
-  "/api/requests/{id}/approve",
-  "/api/requests/{id}/return",
-  "/api/requests/{id}/withdraw",
-  "/api/projects/{project}/pin",
-  "/api/people",
-  "/api/reviews/keep",
-  "/api/model-settings",
-  "/api/model-prices",
-  "/api/model-prices/refresh",
-  "/api/service-accounts",
-  "/api/service-accounts/{id}",
-  "/api/service-accounts/{id}/keys",
-  "/api/service-accounts/{id}/identities",
-  "/api/service-accounts/{id}/credentials/{credential}/revoke",
-];
-
-/**
- * Names a path's route: the first of `defined`, then ROUTES, that it fits, those without a `{name}` before the rest. Logged in
- * place of the path, which can hold ids or anything a caller typed.
- */
-export function routeNames(defined: string[]): (pathname: string) => string {
-  // Several names in one segment count as one wildcard: two would take very long to refuse a long path.
-  // Or `/api/drafts/{ref}` would name POST /api/drafts/discard too.
-  const byName = [...defined, ...ROUTES].sort((a, b) => Number(a.includes("{")) - Number(b.includes("{")));
-  const patterns = byName.map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{[^/]*\}/g, "[^/]+")}$`)] as const);
-  return (pathname) => patterns.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other";
-}
 
 /** An error for the log: its name, message and stack frames, then the same for its cause. */
 export function errorDetail(error: unknown, depth = 0): string {
@@ -94,38 +49,28 @@ export function errorDetail(error: unknown, depth = 0): string {
   return [`${error.name}: ${shown}`, ...frames, ...cause].join("\n");
 }
 
-/**
- * Answers a request under a new id, sent as `X-Request-Id` and as a JSON error's `requestId`. Whatever `answer` throws
- * becomes `{ error }`, and one record goes to `log`.
- */
+/** The answer to whatever a route threw, which goes to the log when it wasn't meant for the caller. */
+export function answerError(error: unknown, context: RequestContext): Response {
+  if (error instanceof HttpError) {
+    const { message, status, code, retryAfterSeconds } = error;
+    return json({ error: message, code }, status, retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) });
+  }
+  context.error = errorDetail(error);
+  return json({ error: "Something went wrong" }, 500);
+}
+
+/** Answers a request under a new id, sent as `X-Request-Id` and as a JSON error's `requestId`, and gives `log` one record of it. */
 export async function answerLogged(
   request: Request,
   log: RequestLog = printRecord,
-  routeName: (pathname: string) => string,
   answer: (context: RequestContext) => Promise<Response>,
 ): Promise<Response> {
   const started = Date.now();
-  const context: RequestContext = { requestId: crypto.randomUUID() };
-  let response: Response;
-  try {
-    response = await answer(context);
-  } catch (error) {
-    if (error instanceof HttpError) {
-      const { message, status, code, retryAfterSeconds } = error;
-      response = json(
-        { error: message, code },
-        status,
-        retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) },
-      );
-    } else {
-      context.error = errorDetail(error);
-      response = json({ error: "Something went wrong" }, 500);
-    }
-  }
+  const context: RequestContext = { requestId: crypto.randomUUID(), route: "other" };
+  const response = await answer(context);
   const record: RequestRecord = {
     ...context,
     method: METHODS.has(request.method) ? request.method : "OTHER",
-    route: routeName(new URL(request.url).pathname),
     status: response.status,
     durationMs: Date.now() - started,
   };
@@ -135,10 +80,10 @@ export async function answerLogged(
     console.error(`The log failed for request ${record.requestId}: ${name}`);
   });
   // Only after the log: a Worker whose caller left is stopped at its next wait, and the record would be lost with it.
-  if (response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json")) {
-    const body = (await response.json()) as object;
-    response = new Response(JSON.stringify({ ...body, requestId: context.requestId }), response);
-  }
-  response.headers.set("x-request-id", context.requestId);
-  return response;
+  const failed = response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json");
+  // The answer to a HEAD has no body.
+  const named = failed && response.body ? JSON.stringify({ ...((await response.json()) as object), requestId: context.requestId }) : null;
+  const sent = named === null ? response : new Response(named, response);
+  sent.headers.set("x-request-id", context.requestId);
+  return sent;
 }

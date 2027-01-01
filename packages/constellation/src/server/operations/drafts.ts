@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { type DraftList, type FullDraft, draftList, fullDraft } from "../drafts.js";
 import { json } from "../http.js";
+import { REF } from "../parse.js";
 import { refusal } from "../refusals.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer, refusals } from "./operation.js";
@@ -50,24 +51,18 @@ export const draftOperations = [
     id: "getDraft",
     method: "GET",
     path: "/api/drafts/{ref}",
-    params: { ref: /^[^/]+$/ },
-    paramDocs: { ref: { description: "The draft's ref, such as term:t2, percent-encoded." } },
+    params: { ref: REF },
+    paramDocs: { ref: { description: "The draft's ref, such as term:t2." } },
     summary: "Get one draft",
     audience: "workspace",
     signIn: "person",
     answers: {
       200: { description: "The draft.", schema: full, example: EXAMPLES.draft },
-      ...refusals("INVALID_REQUEST", "SIGN_IN_REQUIRED", "DRAFT_NOT_FOUND"),
+      ...refusals("SIGN_IN_REQUIRED", "DRAFT_NOT_FOUND"),
       500: errorAnswer("Something went wrong."),
     },
     handle: async ({ params }, { db }) => {
-      let ref: string;
-      try {
-        ref = decodeURIComponent(params.ref);
-      } catch {
-        throw refusal("INVALID_REQUEST", "The draft's name in the address is broken");
-      }
-      const found = await fullDraft(db, ref);
+      const found = await fullDraft(db, params.ref);
       if (!found) throw refusal("DRAFT_NOT_FOUND", "This draft is no longer there.");
       return json(found);
     },
