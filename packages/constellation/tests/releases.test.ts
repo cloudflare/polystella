@@ -363,7 +363,7 @@ describe("content sources in their bundles", () => {
 
 describe("bundle loaded by PolyStella's glossary loader", () => {
   const BLOG_JA = { project: "blog", source: "all", locale: "ja-JP" };
-  const url = "https://constellation.example.com/glossaries/blog/default.json";
+  const url = "https://constellation.example.com/api/v1/glossaries/blog/default";
   const meta = { note: "", by: "inger", at: "" };
 
   const loadFromBundle = async (ws: ReturnType<typeof workspace>, releases: Release[], projectRelease: number) => {
@@ -437,7 +437,7 @@ describe("a non-default source's bundle loaded by PolyStella's glossary loader",
     const body = JSON.stringify(buildBundle(ws, releases, "blog", "mobile", 1));
     expect(parseGlossaryBundle(JSON.parse(body), "bundle")).toMatchObject({ project: "blog", source: "mobile", release: 1 });
     const loaded = await loadGlossaries({
-      config: { locales: ["de-DE", "ja-JP"], glossary: { bundle: { url: "https://c.example.com/glossaries/blog/mobile.json" } } },
+      config: { locales: ["de-DE", "ja-JP"], glossary: { bundle: { url: "https://c.example.com/api/v1/glossaries/blog/mobile" } } },
       fetch: vi.fn(async () => new Response(body)),
       logger: { info: vi.fn(), warn: vi.fn() },
     });
@@ -1022,7 +1022,7 @@ describe("inflection rules in releases and bundles", () => {
     expect(Object.keys(sent)).toEqual(["project", "source", "release", "inflectionRules", "locales"]);
     const load = async (body: object) =>
       loadGlossaries({
-        config: { locales: ["de-DE", "pt-BR"], glossary: { bundle: { url: "https://c.example.com/glossaries/blog/default.json" } } },
+        config: { locales: ["de-DE", "pt-BR"], glossary: { bundle: { url: "https://c.example.com/api/v1/glossaries/blog/default" } } },
         fetch: vi.fn(async () => Response.json(body)),
         logger: { info: vi.fn(), warn: vi.fn() },
       });

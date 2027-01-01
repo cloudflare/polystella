@@ -1049,10 +1049,10 @@
             "name": "ref",
             "in": "path",
             "required": true,
-            "description": "The draft's ref, such as term:t2, percent-encoded.",
+            "description": "The draft's ref, such as term:t2.",
             "schema": {
               "type": "string",
-              "pattern": "^[^/]+$"
+              "pattern": "^[a-z]+:[A-Za-z0-9_:-]{1,300}$"
             }
           }
         ],
@@ -1097,21 +1097,6 @@
                     "version": "2222222222222222"
                   },
                   "overrides": null
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The ref in the address can't be decoded.",
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/X-Request-Id"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1181,7 +1166,7 @@
             "description": "The request's id.",
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9-]+$"
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
             }
           }
         ],

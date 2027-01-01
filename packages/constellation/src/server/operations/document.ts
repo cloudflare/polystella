@@ -8,7 +8,6 @@ export const documentOperations = [
     method: "GET",
     path: "/api/v1/openapi.json",
     params: {},
-    head: true,
     summary: "Get the API's OpenAPI document",
     description: "Touches no storage, and is the same for every installation.",
     audience: "undocumented",

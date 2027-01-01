@@ -144,7 +144,7 @@ async function translate(url: string, key: string, content: string) {
 }
 
 const bundle = (url: string, key: string) =>
-  fetch(`${url}/glossaries/bookshop/default.json`, { headers: { authorization: `Bearer ${key}` } });
+  fetch(`${url}/api/v1/glossaries/bookshop/default`, { headers: { authorization: `Bearer ${key}` } });
 
 it("would notice a connection beyond this machine", () => {
   const result = spawnSync(process.execPath, ["-e", 'fetch("http://example.invalid").catch(() => {})'], {

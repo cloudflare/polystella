@@ -11,6 +11,7 @@ import { type SqlDatabase, createConstellation, memorySnapshots, passkeys } from
 import { migrate } from "../src/server/sql.js";
 import { readingEverything } from "./fixtures.js";
 import { Authenticator, type Options, encode } from "./scenarios/authenticator.js";
+import { defineSessionCookieScenario } from "./scenarios/session-cookie.js";
 
 const ORIGIN = "https://glossary.test";
 const ADMIN = "inger@example.com";
@@ -30,6 +31,20 @@ const makeApp = (origin = ORIGIN) => {
 };
 
 beforeEach(() => makeApp());
+
+defineSessionCookieScenario(
+  {
+    createConstellation,
+    passkeys,
+    storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }),
+    // Node puts each header byte in one character, so an em space sent as UTF-8 arrives as three.
+    otherSpaces: [
+      ["a no-break space", "\u00a0"],
+      ["an em space", "\u00e2\u0080\u0083"],
+    ],
+  },
+  "on Node",
+);
 
 async function call(method: string, path: string, body?: unknown, cookie?: string) {
   const response = await app.fetch(

@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PolyStella Constellation API",
-    "version": "1.2.1",
-    "description": "Translate content with a team's published glossaries, and fetch those glossaries for builds. The web app's own routes, and those that ask to publish glossary changes, aren't part of this document.\n\n**Signing in.** Send a service account key as `Authorization: Bearer cst_…`, or use a machine identity that the installation's sign-in verified, and no `Authorization` header. `/health` and `/ready` need neither, unless something in front of the app blocks them.\n\n**Request IDs.** Every answer from the app has an `X-Request-Id` header, and every JSON error from it has the same value as `requestId`. An unexpected error answers `500` with `error` and `requestId`. A server or proxy in front of the app can answer on its own, without either.\n\n**Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with `UNKNOWN_OPTION`. The keys inside `content` and `context.hints` are yours.\n\n**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer `200` with some texts in their original words, or left out of a catalog, so check `status` for each locale before you publish its `content`.\n\n**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused. Three refuse nothing: after `timeMs` you get what is finished, or a `504` when no locale has usable text, `replayMs` says how long an answer is kept, and `replayBytes` how much room all kept answers have. A few fixed limits also protect the app from content that is slow to read, and `error` says which one a request is over.\n\n| Limit | Default | What it counts |\n| :---- | :------ | :------------- |\n| `bytes` | 250000 | Bytes in the body of a request. |\n| `depth` | 32 | Lists and objects inside each other, in JSON, YAML, TOML and catalogs. |\n| `values` | 25000 | Everything in that data: lists, objects, texts, numbers and the rest. |\n| `locales` | 30 | Target locales. |\n| `texts` | 1000 | Texts to translate: paragraphs, messages or selected values. |\n| `translations` | 1000 | Texts × target locales. |\n| `documentBytes` | 50000 | Bytes of the texts to translate × target locales. Catalogs have no such limit. |\n| `inputTokens` | 250000 | Estimated tokens of all prompts for all target locales, before any retry. |\n| `timeMs` | 50000 | Milliseconds from the start of a request to its answer. Signing in and reading the glossary count too. What is finished by then is the answer. |\n| `replayMs` | 3600000 | Milliseconds an answer is kept to give it again for the same Idempotency-Key. |\n| `replayBytes` | 100000000 | Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept. |"
+    "version": "1.4.1",
+    "description": "Translate content with a team's published glossaries, and fetch those glossaries for builds. The web app's own routes, and those that ask to publish glossary changes, aren't part of this document.\n\n**Signing in.** Send a service account key as `Authorization: Bearer cst_…`, or use a machine identity that the installation's sign-in verified, and no `Authorization` header. `/health` and `/ready` need neither, unless something in front of the app blocks them.\n\n**Request IDs.** Every answer from the app has an `X-Request-Id` header, and every JSON error from it has the same value as `requestId`. An unexpected error answers `500` with `error` and `requestId`. A server or proxy in front of the app can answer on its own, without either.\n\n**Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with `UNKNOWN_OPTION`. The keys inside `content` and `context.hints` are yours.\n\n**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer `200` with some texts in their original words, or left out of a catalog, so check `status` for each locale before you publish its `content`.\n\n**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused. Three refuse nothing: after `timeMs` you get what is finished, or a `504` when no locale has usable text, `replayMs` says how long an answer is kept, and `replayBytes` how much room all kept answers have. A few fixed limits also protect the app from content that is slow to read, and `error` says which one a request is over.\n\n| Limit | Default | What it counts |\n| :---- | :------ | :------------- |\n| `bytes` | 250000 | Bytes in the body of a request. |\n| `depth` | 32 | Lists and objects inside each other, in JSON, YAML, TOML and catalogs. |\n| `values` | 25000 | Everything in that data and in the chosen front matter fields: lists, objects, texts, numbers and the rest. |\n| `locales` | 30 | Target locales. |\n| `texts` | 1000 | Texts to translate: paragraphs, messages or selected values. |\n| `translations` | 1000 | Texts × target locales. |\n| `documentBytes` | 50000 | Bytes of the texts to translate × target locales. Catalogs have no such limit. |\n| `inputTokens` | 250000 | Estimated tokens of all prompts for all target locales, before any retry. |\n| `timeMs` | 50000 | Milliseconds from the start of a request to its answer. Signing in and reading the glossary count too. What is finished by then is the answer. |\n| `replayMs` | 3600000 | Milliseconds an answer is kept to give it again for the same Idempotency-Key. |\n| `replayBytes` | 100000000 | Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept. |"
   },
   "paths": {
     "/api/v1/translate": {
@@ -509,11 +509,11 @@
         }
       }
     },
-    "/glossaries/{project}/{source}.json": {
+    "/api/v1/glossaries/{project}/{source}": {
       "get": {
         "operationId": "getGlossaryBundle",
         "summary": "Get the pinned or latest release of a glossary",
-        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist. HEAD works too, and doesn't count as a download.",
         "security": [
           {
             "serviceAccountKey": []
@@ -642,11 +642,11 @@
         }
       }
     },
-    "/glossaries/{project}/{source}@{release}.json": {
+    "/api/v1/glossaries/{project}/{source}/releases/{release}": {
       "get": {
         "operationId": "getGlossaryBundleRelease",
         "summary": "Get an exact release of a glossary",
-        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist. HEAD works too, and doesn't count as a download.",
         "security": [
           {
             "serviceAccountKey": []
@@ -947,7 +947,7 @@
             "type": "object",
             "properties": {
               "document": {
-                "description": "A note about the whole content, such as what it is and who reads it. Never translated or returned. The limit counts UTF-16 units, so an emoji takes two or more.",
+                "description": "A note about the whole content, such as what it is and who reads it. Never translated or returned.",
                 "type": "string",
                 "maxLength": 4000
               },
@@ -962,7 +962,7 @@
             "additionalProperties": false
           },
           "instructions": {
-            "description": "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over placeholders, preferred translations or terms that must not be translated. The limit counts UTF-16 units.",
+            "description": "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over placeholders, preferred translations or terms that must not be translated.",
             "type": "string",
             "maxLength": 2000
           },

@@ -6,14 +6,14 @@ import { ANSWER_HEADERS, type Answer, type Operation } from "./operations/operat
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.2.1";
+const API_VERSION = "1.4.1";
 
 type Schema = Record<string, unknown>;
 
 const LIMITS: Record<keyof TranslationLimits, string> = {
   bytes: "Bytes in the body of a request.",
   depth: "Lists and objects inside each other, in JSON, YAML, TOML and catalogs.",
-  values: "Everything in that data: lists, objects, texts, numbers and the rest.",
+  values: "Everything in that data and in the chosen front matter fields: lists, objects, texts, numbers and the rest.",
   locales: "Target locales.",
   texts: "Texts to translate: paragraphs, messages or selected values.",
   translations: "Texts × target locales.",
@@ -119,7 +119,8 @@ function schemaWriter(components: Schema): (schema: z.ZodType) => unknown {
 }
 
 function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unknown): Schema {
-  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, query = {}, body, answers } = operation;
+  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, query = {}, answers } = operation;
+  const body = operation.method === "POST" && operation.body !== "none" ? operation.body : undefined;
   const parameters = [
     ...Object.entries(params).map(([name, pattern]) => {
       const { schema, ...doc } = paramDocs[name] ?? {};
@@ -141,7 +142,7 @@ function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unkno
     ...(description === undefined ? {} : { description }),
     security: SIGN_INS[signIn],
     ...(parameters.length === 0 ? {} : { parameters }),
-    ...(body === undefined || body === "none" ? {} : { requestBody: { required: true, content: content(body) } }),
+    ...(body === undefined ? {} : { requestBody: { required: true, content: content(body) } }),
     responses: Object.fromEntries(
       Object.entries(answers).map(([status, answer]) => {
         const headers = ["X-Request-Id", ...(answer.headers ?? [])].map((name) => [name, { $ref: `#/components/headers/${name}` }]);

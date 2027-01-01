@@ -20,6 +20,12 @@ export interface SnapshotStore {
   get(key: string): Promise<string | null>;
 }
 
+/** A store that can also delete. Background jobs keep their texts in one, for a limited time. */
+export interface JobFiles extends SnapshotStore {
+  /** Deletes every file whose key starts with `folder` and a slash. There may be none. */
+  deleteFolder(folder: string): Promise<void>;
+}
+
 /** Trusts a header set by a sign-in proxy in front of the app. Only safe when nothing can reach the app around the proxy. */
 export const trustedHeader =
   (header: string): Identity =>

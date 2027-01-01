@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { type OpenedRequest, openedRequest } from "../drafts.js";
 import { json } from "../http.js";
+import { ID } from "../parse.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer } from "./operation.js";
 import { change, describes, requestFields } from "./schemas.js";
@@ -28,7 +29,7 @@ export const requestOperations = [
     id: "getRequest",
     method: "GET",
     path: "/api/requests/{id}",
-    params: { id: /^[A-Za-z0-9-]+$/ },
+    params: { id: ID },
     paramDocs: { id: { description: "The request's id." } },
     summary: "Get a pending request with its changes",
     audience: "workspace",
@@ -78,7 +79,7 @@ export const requestOperations = [
     id: "withdrawServiceAccountRequest",
     method: "POST",
     path: "/api/v1/requests/{id}/withdraw",
-    params: { id: /[A-Za-z0-9-]+/ },
+    params: { id: ID },
     summary: "Withdraw a request of the service account",
     audience: "undocumented",
     signIn: "serviceAccount",

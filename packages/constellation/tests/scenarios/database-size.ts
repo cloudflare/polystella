@@ -210,7 +210,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       expect(await sizeFor(EDITOR, app)).toBeNull();
 
       const others = [
-        await call(app, "/glossaries/bookshop/default.json", undefined, key),
+        await call(app, "/api/v1/glossaries/bookshop/default", undefined, key),
         await call(app, "/api/v1/requests", { items: [ruleItem("bookshop")] }, key),
         await call(app, "/ready"),
       ];
@@ -308,7 +308,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
 
     describe("records of use without room", () => {
       const FULL = new Error("D1_ERROR: Exceeded maximum DB size.");
-      const BUNDLE = "/glossaries/bookshop/default.json";
+      const BUNDLE = "/api/v1/glossaries/bookshop/default";
       const stateOf = async (on: Constellation) => {
         email = ADMIN;
         return (await call(on, "/api/everything")).body as unknown as EverythingAnswer;
@@ -321,7 +321,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
 
       it.each([
         ["the latest release", BUNDLE],
-        ["a pinned release", "/glossaries/bookshop/default@1.json"],
+        ["a pinned release", "/api/v1/glossaries/bookshop/default/releases/1"],
       ])("serves %s without them, and records again once there is room", async (_name, path) => {
         const { state, app } = failing();
         const key = await serviceAccount(app);
@@ -387,7 +387,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
           ["a revoked key", 401, BUNDLE, revoked.headers],
           ["a disabled account", 401, BUNDLE, disabled.headers],
           ["missing rights", 404, BUNDLE, unentitled.headers],
-          ["a project that doesn't exist", 404, "/glossaries/nowhere/default.json", good],
+          ["a project that doesn't exist", 404, "/api/v1/glossaries/nowhere/default", good],
           ["an unknown person", 401, "/api/everything", {}],
         ];
         for (const [name, status, path, headers] of refusals) {

@@ -9,8 +9,8 @@ export interface SqlStatement {
 /** The database Constellation needs: SQLite dialect, `?` placeholders. */
 export interface SqlDatabase {
   all(sql: string, params?: SqlValue[]): Promise<SqlRow[]>;
-  /** Runs every statement or none, in order. */
-  batch(statements: SqlStatement[]): Promise<void>;
+  /** Runs every statement or none, in order, and gives the rows of each: what a write with `RETURNING` changed. */
+  batch(statements: SqlStatement[]): Promise<SqlRow[][]>;
   /** Bytes in use, without free space, as cheaply as the database can tell and with no query of its own to a remote one. Undefined while unknown. */
   usedBytes?(): number | undefined;
 }
@@ -157,6 +157,33 @@ const MIGRATIONS: string[][] = [
     `CREATE INDEX entities_layer ON entities (layer, ref)`,
     `ALTER TABLE drafts ADD COLUMN layer TEXT GENERATED ALWAYS AS (${layerOf("scope", "$")}) VIRTUAL`,
     `CREATE INDEX drafts_layer ON drafts (layer, ref)`,
+  ],
+  [
+    // Background translation jobs. Their texts are files in jobs/{id}/. key_hash and request_hash are what is stored of an
+    // Idempotency-Key, and fingerprint names the texts the job was split into. Expiry dates come when a job ends.
+    // content_deleted is 1 from when the deletion of its texts begins, and 2 once they are gone.
+    `CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, credential TEXT, key_hash TEXT UNIQUE, request_hash TEXT, project TEXT NOT NULL, source TEXT NOT NULL, target_locales TEXT NOT NULL, status TEXT NOT NULL, segments INTEGER NOT NULL, fingerprint TEXT NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, deadline_at TEXT NOT NULL, started_at TEXT, ended_at TEXT, content_ms INTEGER NOT NULL, metadata_ms INTEGER NOT NULL, content_expires_at TEXT, content_deleted INTEGER NOT NULL DEFAULT 0, metadata_expires_at TEXT) WITHOUT ROWID`,
+    // One for each set of filters that listJobs takes, so that no list reads a job it leaves out.
+    ...["", "owner"].flatMap((owner) =>
+      ["", "project", "project, source"].flatMap((place) =>
+        ["", "status"].map((status) => {
+          const columns = [owner, place, status, "created_at"].filter((name) => name !== "").join(", ");
+          return `CREATE INDEX IF NOT EXISTS jobs_by_${columns.replaceAll(", ", "_")} ON jobs (${columns})`;
+        }),
+      ),
+    ),
+    `CREATE INDEX IF NOT EXISTS jobs_content ON jobs (content_expires_at) WHERE content_deleted < 2`,
+    `CREATE INDEX IF NOT EXISTS jobs_metadata ON jobs (metadata_expires_at) WHERE content_deleted = 2`,
+    // epoch counts how often the locale was claimed. Only the last claim may write, and only until held_until. progress lists
+    // the names of its saved files, in order, and result is the name of the last one.
+    `CREATE TABLE IF NOT EXISTS job_locales (job_id TEXT NOT NULL, locale TEXT NOT NULL, status TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, held_until TEXT NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, errors TEXT NOT NULL DEFAULT '[]', progress TEXT NOT NULL DEFAULT '[]', result TEXT, ended_at TEXT, PRIMARY KEY (job_id, locale)) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS job_locales_open ON job_locales (held_until) WHERE ended_at IS NULL`,
+    // A job's counts are always the sum of its locales', so that a list reads no locales.
+    `CREATE TRIGGER IF NOT EXISTS job_counts AFTER UPDATE OF succeeded, failed ON job_locales
+     BEGIN UPDATE jobs SET succeeded = succeeded + NEW.succeeded - OLD.succeeded, failed = failed + NEW.failed - OLD.failed WHERE id = NEW.job_id; END`,
+    // A job's input is stored before the job is. Until then this row lets sweepJobs find a file that nobody finished.
+    `CREATE TABLE IF NOT EXISTS job_uploads (job_id TEXT PRIMARY KEY, expires_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS job_uploads_expiry ON job_uploads (expires_at)`,
   ],
 ];
 

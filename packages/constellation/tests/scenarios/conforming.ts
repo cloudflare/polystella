@@ -38,13 +38,7 @@ export function closed(node: unknown): unknown {
 
 const PATHS = DOCUMENTS.flatMap((document) =>
   Object.entries(document.paths).map(([template, operations]) => ({
-    // A name before a dot or an @ stops there, or the latest bundle's path would take a numbered one too.
-    pattern: new RegExp(
-      `^${template
-        .replaceAll(".", "\\.")
-        .replace(/\{\w+\}(?=[\\@])/g, "[^/@.]+")
-        .replace(/\{\w+\}/g, "[^/]+")}$`,
-    ),
+    pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`),
     operations,
     document,
     closedSchemas: closed(document.components.schemas),
@@ -75,8 +69,9 @@ function documented(request: Request, paths = PATHS) {
 export async function problemsOf(sent: Request, response: Response, paths = PATHS): Promise<string[]> {
   const { pathname } = new URL(sent.url);
   const found = documented(sent, paths);
-  // Routes the documents leave out, and HEAD.
-  if (!found) return [];
+  // Routes the documents leave out, and HEAD. A 405 says that no route took the method, as for GET /api/drafts/discard,
+  // which only looks like a draft's address.
+  if (!found || response.status === 405) return [];
   const { operation, document, closedSchemas } = found;
   const where = `${sent.method} ${pathname} answered ${response.status}`;
   const declared = operation.responses[response.status];

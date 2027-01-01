@@ -93,7 +93,10 @@ describe("d1", () => {
   it("keeps the size from the last answer, and the one before when an answer has none", async () => {
     let meta: { size_after?: number } | undefined;
     const statement = { bind: () => statement, all: async () => ({ results: [], ...(meta ? { meta } : {}) }) };
-    const batch = vi.fn(async () => [{ meta: { size_after: 1 } }, { ...(meta ? { meta } : {}) }]);
+    const batch = vi.fn(async () => [
+      { results: [], meta: { size_after: 1 } },
+      { results: [], ...(meta ? { meta } : {}) },
+    ]);
     const db = d1({ prepare: () => statement, batch });
     expect(db.usedBytes?.()).toBeUndefined();
     await db.all("SELECT 1");
@@ -161,7 +164,7 @@ describe("the README's SQL for making room", () => {
     await call("/api/publish", { refs: ["project:blog", "rule:voice"] });
     const grants = [{ project: "blog", source: "*", locale: "*", permissions: ["glossary:read"] }];
     const { key } = (await call("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })).body as { key: { secret: string } };
-    const bundle = () => call("/glossaries/blog/default.json", undefined, { authorization: `Bearer ${key.secret}` });
+    const bundle = () => call("/api/v1/glossaries/blog/default", undefined, { authorization: `Bearer ${key.secret}` });
     const served = await bundle();
     expect(served.status).toBe(200);
 
@@ -197,7 +200,7 @@ describe("the README's SQL for making room", () => {
     expect(before).toMatchObject(rest);
     expect(rest.releases.length).toBeGreaterThan(1);
     expect((await bundle()).status).toBe(200);
-    expect(await call("/glossaries/blog/default@1.json", undefined, { authorization: `Bearer ${key.secret}` })).toMatchObject({
+    expect(await call("/api/v1/glossaries/blog/default/releases/1", undefined, { authorization: `Bearer ${key.secret}` })).toMatchObject({
       status: 200,
       body: served.body,
     });

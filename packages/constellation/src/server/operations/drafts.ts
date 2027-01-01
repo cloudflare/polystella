@@ -1,7 +1,7 @@
 import * as z from "zod";
 import { type DraftList, type FullDraft, draftList, fullDraft } from "../drafts.js";
 import { json } from "../http.js";
-import { HttpError } from "../parse.js";
+import { HttpError, REF } from "../parse.js";
 import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer } from "./operation.js";
 import { changeFields, describes, scope, version } from "./schemas.js";
@@ -50,26 +50,19 @@ export const draftOperations = [
     id: "getDraft",
     method: "GET",
     path: "/api/drafts/{ref}",
-    params: { ref: /^[^/]+$/ },
-    paramDocs: { ref: { description: "The draft's ref, such as term:t2, percent-encoded." } },
+    params: { ref: REF },
+    paramDocs: { ref: { description: "The draft's ref, such as term:t2." } },
     summary: "Get one draft",
     audience: "workspace",
     signIn: "person",
     answers: {
       200: { description: "The draft.", schema: full, example: EXAMPLES.draft },
-      400: errorAnswer("The ref in the address can't be decoded."),
       401: errorAnswer("Nobody is signed in."),
       404: errorAnswer("The draft is no longer there."),
       500: errorAnswer("Something went wrong."),
     },
     handle: async ({ params }, { db }) => {
-      let ref: string;
-      try {
-        ref = decodeURIComponent(params.ref);
-      } catch {
-        throw new HttpError(400, "The draft's name in the address is broken");
-      }
-      const found = await fullDraft(db, ref);
+      const found = await fullDraft(db, params.ref);
       if (!found) throw new HttpError(404, "This draft is no longer there.");
       return json(found);
     },

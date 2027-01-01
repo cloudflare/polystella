@@ -57,7 +57,7 @@ let reads: { queries: number; full: number; largest: number };
 /** The projects whose entries each query read, without the shared lists. */
 let projectsRead: Set<string>[];
 /** Runs once, just before the next batch is written: what someone else does between a route's reads and its write. */
-let beforeBatch: (() => Promise<void>) | undefined;
+let beforeBatch: (() => Promise<unknown>) | undefined;
 
 beforeEach(() => {
   user = ADMIN;
@@ -233,7 +233,7 @@ describe("a pending request's changes", () => {
       });
     }
     // Opening is a GET only.
-    expect((await call("POST", path, {})).status).toBe(404);
+    expect((await call("POST", path, {})).status).toBe(405);
   });
 
   it("never load with the state, also for requests stored before summaries", async () => {
@@ -278,7 +278,7 @@ describe("a pending request's changes", () => {
   });
 
   it("don't open through the routes that settle them", async () => {
-    for (const action of ["approve", "return", "withdraw"]) expect((await call("GET", `${path}/${action}`)).status, action).toBe(404);
+    for (const action of ["approve", "return", "withdraw"]) expect((await call("GET", `${path}/${action}`)).status, action).toBe(405);
     expect((await stateOf()).requests).toMatchObject([{ id: "r-1", status: "pending" }]);
   });
 

@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "polystella-constellation-workspace",
+  "compatibility_date": "2026-08-28",
+  // Workers turns nodejs_compat on by default from 2026-08-04, so leaving it out isn't enough.
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
+}

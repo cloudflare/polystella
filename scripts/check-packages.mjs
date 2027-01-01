@@ -131,7 +131,7 @@ const packages = [
   {
     directory: path.join(repositoryRoot, "packages", "constellation"),
     name: "@cloudflare/polystella-constellation",
-    exports: [".", "./server", "./cloudflare", "./node"],
+    exports: [".", "./server", "./cloudflare", "./cloudflare/jobs", "./node"],
     internalDependencies: ["@cloudflare/polystella-core"],
     allowedTopLevel: ["CHANGELOG.md", "LICENSE", "README.md", "dist", "package.json", "src", "template"],
     requiredFiles: [
@@ -160,6 +160,7 @@ const packages = [
     executable: "dist/node/cli.js",
   },
 ];
+// Without `@cloudflare/polystella-constellation/cloudflare/jobs`, which loads only on Workers: tests/workerd covers it.
 const lowerPackageEntries = [
   "@cloudflare/polystella-core",
   "@cloudflare/polystella-core/catalog",

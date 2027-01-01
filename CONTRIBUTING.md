@@ -59,7 +59,7 @@ Required:
 | `pnpm build`                          | Build all four packages (three public + private Constellation).               |
 | `pnpm format` / `pnpm format:check`   | Apply or check Oxfmt formatting across the workspace.                         |
 | `pnpm lint`                           | Run Oxlint over the workspace.                                                |
-| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.                |
+| `pnpm lint:types`                     | Run type-aware Oxlint on the six package TypeScript projects.                 |
 | `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.                         |
 | `pnpm check:context`                  | Fail if `llms-full.txt` is stale, without writing it.                         |
 | `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                                             |
@@ -88,8 +88,8 @@ same checkout.
 `pnpm lint` checks every JavaScript, TypeScript and Astro file without type
 information; its unused-variable rule skips `.astro` and `.d.ts` files.
 `pnpm lint:types` adds the type-aware rules and Oxlint's type check, but only
-for files the Core, EmDash, Astro, Constellation and Constellation UI
-`tsconfig.json` files include. It does not cover `.astro` files, docs,
+for files the Core, EmDash, Astro, Constellation, Constellation UI and
+Constellation workspace `tsconfig.json` files include. It does not cover `.astro` files, docs,
 playgrounds, root scripts, the root `tests/` directory, or the Constellation
 template. A `default:` does not make a switch over a finite union exhaustive:
 list the remaining cases instead.

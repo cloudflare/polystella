@@ -161,5 +161,7 @@ describe("a tab from before the update", () => {
     for (const path of ["/api/nothing", "/api/publish/now", "/api/service-accounts/a/b"]) {
       expect(await call(path, {}), path).toMatchObject({ status: 404, body: { error: "Not found" } });
     }
+    // The same when only its method is new.
+    expect(await call("/api/overview", {})).toMatchObject({ status: 405, body: { error: "Method not allowed" } });
   });
 });

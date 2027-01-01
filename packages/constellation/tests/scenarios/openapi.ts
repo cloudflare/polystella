@@ -134,8 +134,8 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       expect(await response.json()).toEqual(openapi);
       expect((await get(DOCUMENT_PATH, undefined, app, "HEAD")).status).toBe(200);
       expect((await get(DOCUMENT_PATH, "cst_wrong")).status).toBe(200);
-      expect(routes).toEqual([DOCUMENT_PATH, DOCUMENT_PATH, DOCUMENT_PATH]);
-      expect((await get(DOCUMENT_PATH, undefined, app, "POST")).status).toBe(401);
+      expect((await get(DOCUMENT_PATH, undefined, app, "POST")).status).toBe(405);
+      expect(routes).toEqual([DOCUMENT_PATH, DOCUMENT_PATH, DOCUMENT_PATH, DOCUMENT_PATH]);
     });
 
     it("is served while storage is down", async () => {
@@ -159,20 +159,20 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
     });
 
     it("describes a bundle and why one isn't there", async () => {
-      const latest = await get("/glossaries/bookshop/default.json", reader);
+      const latest = await get("/api/v1/glossaries/bookshop/default", reader);
       expect(latest.status).toBe(200);
       const bundle = (await latest.json()) as { inflectionRules?: object; locales: Record<string, object> };
       expect(Object.keys(bundle)).toContain("inflectionRules");
-      expect((await get("/glossaries/bookshop/default@1.json", reader)).status).toBe(200);
-      expect((await get("/glossaries/bookshop/default@9.json", reader)).status).toBe(404);
-      expect((await get("/glossaries/bookshop/nothing.json", reader)).status).toBe(404);
-      expect((await get("/glossaries/bookshop/default.json", translator)).status).toBe(404);
-      expect((await get("/glossaries/bookshop/default.json")).status).toBe(401);
-      expect((await get("/glossaries/bookshop/default.json", undefined, build({ identity: async () => null }))).status).toBe(401);
+      expect((await get("/api/v1/glossaries/bookshop/default/releases/1", reader)).status).toBe(200);
+      expect((await get("/api/v1/glossaries/bookshop/default/releases/9", reader)).status).toBe(404);
+      expect((await get("/api/v1/glossaries/bookshop/nothing", reader)).status).toBe(404);
+      expect((await get("/api/v1/glossaries/bookshop/default", translator)).status).toBe(404);
+      expect((await get("/api/v1/glossaries/bookshop/default")).status).toBe(401);
+      expect((await get("/api/v1/glossaries/bookshop/default", undefined, build({ identity: async () => null }))).status).toBe(401);
 
       await publish({ kind: "project", value: { ...PROJECT, sources: PROJECT.sources.slice(0, 1) } });
-      expect((await get("/glossaries/bookshop/mobile.json", reader)).status).toBe(410);
-      expect((await get("/glossaries/bookshop/mobile@1.json", reader)).status).toBe(410);
+      expect((await get("/api/v1/glossaries/bookshop/mobile", reader)).status).toBe(410);
+      expect((await get("/api/v1/glossaries/bookshop/mobile/releases/1", reader)).status).toBe(410);
     });
   });
 }

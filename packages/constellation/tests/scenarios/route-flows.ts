@@ -14,8 +14,8 @@ import {
   BROKE,
   type Cell,
   type Harness,
+  JSON_HEADERS,
   NOBODY,
-  NOT_FOUND,
   NO_KEY,
   OLD_PAGE,
   ORIGIN,
@@ -260,7 +260,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await publishNow(dnt("p1", "Pulley"));
       await step(overview("+events", "+source_delivery"), "/api/projects/{project}/pin", pin, { source: "default", release: 1 });
       // The pin is what a download gets, though a later release exists.
-      expect(await h.must(app, "/glossaries/bookshop/default.json", undefined, machine())).toMatchObject({ release: 1 });
+      expect(await h.must(app, "/api/v1/glossaries/bookshop/default", undefined, machine())).toMatchObject({ release: 1 });
       await step(fail(400, "Bookshop · Default has no release 99"), "/api/projects/{project}/pin", pin, { source: "default", release: 99 });
       await step(fail(404, "No project called nope"), "/api/projects/{project}/pin", "/api/projects/nope/pin?answer=overview", {
         source: "default",
@@ -346,10 +346,12 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       const revoke = `${path}/credentials/${String(added.id)}/revoke?answer=overview`;
       await step(overview("+events", "~credentials"), `${route}/credentials/{credential}/revoke`, revoke, {});
       await step(fail(409, "This is already revoked"), `${route}/credentials/{credential}/revoke`, revoke, {});
-      await step(NO_KEY, "other", "/api/v1/nope", undefined, { as: machine(String(added.secret)) });
-      await step(NO_KEY, "other", "/api/v1/nope", undefined, { as: machine(WRONG_KEY) });
+      const glossary = "/api/v1/glossaries/{project}/{source}";
+      const address = "/api/v1/glossaries/bookshop/default";
+      await step(NO_KEY, glossary, address, undefined, { as: machine(String(added.secret)) });
+      await step(NO_KEY, glossary, address, undefined, { as: machine(WRONG_KEY) });
       // A key counts alone: a wrong one never falls back to the machine identity, and workspace routes never read it.
-      await step(NO_KEY, "other", "/api/v1/nope", undefined, { as: { ...machine(WRONG_KEY), "x-test-machine": SUBJECT } });
+      await step(NO_KEY, glossary, address, undefined, { as: { ...machine(WRONG_KEY), "x-test-machine": SUBJECT } });
       await step(
         overview("+people", "+model_price_refreshes", "+model_prices", "~model_price_refreshes"),
         "/api/overview",
@@ -364,8 +366,8 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       const without = { as: machine(String((created.key as Body).secret)) };
       await step(
         fail(404, "No glossary bookshop/default for this service account"),
-        "/glossaries/{project}/{source}.json",
-        "/glossaries/bookshop/default.json",
+        "/api/v1/glossaries/{project}/{source}",
+        "/api/v1/glossaries/bookshop/default",
         undefined,
         { ...without, writes: ["~credentials"] },
       );
@@ -586,14 +588,14 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await h.must(app, "/api/drafts", saving(after, before));
       const preview = await h.must(app, "/api/preview", { drafts: await draftsNamed("project:bookshop") });
       await h.must(app, "/api/publish?answer=overview", preview.publish);
-      const route = "/glossaries/{project}/{source}.json";
+      const route = "/api/v1/glossaries/{project}/{source}";
       await h.forget();
-      await step(fail(410, "bookshop/help was deleted"), route, "/glossaries/bookshop/help.json", undefined, {
+      await step(fail(410, "bookshop/help was deleted"), route, "/api/v1/glossaries/bookshop/help", undefined, {
         as: machine(),
         account: true,
         writes: ["~credentials"],
       });
-      await step(NO_KEY, route, "/glossaries/bookshop/help.json", undefined, { as: {} });
+      await step(NO_KEY, route, "/api/v1/glossaries/bookshop/help", undefined, { as: {} });
       check();
     });
 
@@ -621,8 +623,8 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       await h.forget();
       await step(
         { ...BUNDLE, writes: ["+events", "+source_delivery", "~credentials"], log: "error" },
-        "/glossaries/{project}/{source}.json",
-        "/glossaries/bookshop/default.json",
+        "/api/v1/glossaries/{project}/{source}",
+        "/api/v1/glossaries/bookshop/default",
         undefined,
         {
           on: packed,
@@ -740,7 +742,8 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         admin,
       );
       await step(SIGN_IN, "/api/overview", "/api/overview", undefined, admin);
-      await step(NOT_FOUND, route("links"), route("links"), undefined, admin);
+      const onlyPost = `405 "Method not allowed" <allow: POST; ${JSON_HEADERS}>`;
+      await step({ says: onlyPost }, route("links"), route("links"), undefined, admin);
       check();
     });
   });
