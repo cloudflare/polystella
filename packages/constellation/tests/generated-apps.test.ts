@@ -1,5 +1,6 @@
 // Generates both apps with `init` and runs them as written, the Node one as a process and the Workers one in workerd under
-// `wrangler dev`, with fake providers and no connection beyond this machine. Needs the built packages.
+// `wrangler dev`, with fake providers, a page of their own and no connection beyond this machine. Needs the built packages, but not
+// the web app.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -160,6 +161,15 @@ function curl(url: string, method = "GET", headers: Record<string, string> = {})
   });
 }
 
+/**
+ * Gives an app a page of its own, for only a full build has the web app's files. Its server has to look in `assets`. The Node app
+ * with the real ones is in scripts/check-packages.mjs.
+ */
+function addPage(app: string): void {
+  mkdirSync(join(app, "assets"));
+  writeFileSync(join(app, "assets/index.html"), "<p>Constellation</p>");
+}
+
 /** What the files next to the app must not change: an address the API doesn't have is a 404 and never the web app's page. */
 async function checkAddresses(url: string, key: string): Promise<void> {
   const authorization = `Bearer ${key}`;
@@ -261,6 +271,10 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     app = generate("node");
+    addPage(app);
+    const server = readFileSync(join(app, "src/server.ts"), "utf8");
+    expect(server).toContain("nodeHandler({ app, origin })");
+    writeFileSync(join(app, "src/server.ts"), server.replace("nodeHandler({ app, origin })", 'nodeHandler({ app, origin, ui: "assets" })'));
     fake = pathToFileURL(join(app, "fake-fetch.mjs")).href;
     writeFileSync(join(app, "fake-fetch.mjs"), FAKE_FETCH);
     mkdirSync(join(app, "data"));
@@ -510,8 +524,7 @@ describe("the generated Workers app, in workerd", () => {
 
   beforeAll(() => {
     app = generate("workers");
-    mkdirSync(join(app, "assets"));
-    writeFileSync(join(app, "assets/index.html"), "<p>Constellation</p>");
+    addPage(app);
     generated = readFileSync(join(app, "wrangler.jsonc"), "utf8")
       .replace("node_modules/@cloudflare/polystella-constellation/dist/ui", "assets")
       .replace(/"compatibility_date": "[\d-]+"/, `"compatibility_date": "${COMPATIBILITY_DATE}"`);
