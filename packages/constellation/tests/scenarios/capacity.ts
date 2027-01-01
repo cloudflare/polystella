@@ -1016,6 +1016,27 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         await granted(user({ model: THIRD_MODEL }));
       });
 
+      it("give back an offered slot when the provider of one that was taken out asks to wait", async () => {
+        await begin({ slots: 3, pools: { shared: { models: both } } });
+        const late = await granted(background("running", { model: OTHER_MODEL }));
+        await background("next");
+        await world.restart({ slots: 3, pools: { next: { models: [MODEL] } } });
+        await world.capacity.release(late);
+        expect(world.woken).toEqual(["next pt-PT"]);
+        await world.capacity.release(late, { retryAfterMs: MINUTE });
+        expect(await background("next")).toEqual({ granted: false, reason: "provider", retryAfterMs: MINUTE });
+      });
+
+      it("count the running calls of one that was taken out before the next call of a turn, under a lower limit", async () => {
+        await begin({ pools: { shared: { models: both, callsAtOnce: 6 } } });
+        const turn = await granted(background("turn"));
+        const running = await permits(3, () => user({ model: OTHER_MODEL }));
+        await world.restart({ pools: { next: { models: [MODEL], callsAtOnce: 3 } } });
+        expect(await world.capacity.renew(turn, 1)).toEqual({ granted: false, reason: "busy" });
+        await world.capacity.release(running[0] as Permit);
+        await granted(world.capacity.renew(turn, 1));
+      });
+
       it("wait together for the provider when one that was taken out says so after its permit is over", async () => {
         const alone = { pools: { shared: { models: [MODEL] } } };
         for (const isTakenOutBefore of [true, false]) {
