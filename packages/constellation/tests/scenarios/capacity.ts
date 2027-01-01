@@ -1114,6 +1114,31 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         ],
         ["pools in a Map", { pools: new Map([[MODEL, fine]]) }],
         ["a pool of a class, which lists a model with an entry of its own", { pools: { [MODEL]: {}, shared: new Shared() } }],
+        [
+          "the same class without `new`",
+          {
+            pools: {
+              [MODEL]: {},
+              shared: class {
+                static models = [MODEL];
+              },
+            },
+          },
+        ],
+        ["models in a Set, also in another pool", { pools: { [MODEL]: { models: new Set([MODEL]) }, shared: { models: [MODEL] } } }],
+        [
+          "models in an object like a list",
+          {
+            pools: {
+              [MODEL]: {
+                models: new (class {
+                  0 = MODEL;
+                })(),
+              },
+            },
+          },
+        ],
+        ["models that aren't set", { pools: { [MODEL]: { models: undefined } } }],
         ["a limit in a prototype", { pools: { [MODEL]: Object.create(fine) } }],
         ["a limit that is a symbol", { pools: { [MODEL]: { requestsPerMinute: Symbol("8") } } }],
         ["a limit that is a function", { pools: { [MODEL]: { requestsPerMinute: () => 8 } } }],

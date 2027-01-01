@@ -72,14 +72,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * A copy that a Durable Object can send, which not every object is. `checkLimits` finds the same mistakes in it: an object that isn't
- * plain becomes a list with the same entries, and a function or symbol becomes null.
+ * A copy that a Durable Object can send, which not every object is. `checkLimits` finds the same mistakes in it: what can't be sent
+ * becomes null, which no setting may be.
  */
 export function sendableLimits(own: unknown): unknown {
-  if (typeof own === "function" || typeof own === "symbol") return null;
-  if (typeof own !== "object" || own === null) return own;
-  const entries = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, sendableLimits(value)]));
-  return isRecord(own) ? entries : Object.assign([], entries);
+  const value = (given: unknown) => (["object", "function", "symbol"].includes(typeof given) ? null : given);
+  const models = (given: unknown) => (Array.isArray(given) ? Array.from(given as unknown[], value) : value(given));
+  const record = (given: unknown, copyOf: (inner: unknown, name: string) => unknown) =>
+    isRecord(given) ? Object.fromEntries(Object.entries(given).map(([name, inner]) => [name, copyOf(inner, name)])) : null;
+  const pool = (given: unknown) => {
+    const copy = record(given, (inner, name) => (name === "models" ? models(inner) : value(inner)));
+    const fields = Object(given) as Record<string, unknown>;
+    // Its models can have an entry of their own too. A list with a name on it is no plain object, and still says them.
+    return copy ?? ("models" in fields ? Object.assign([], { models: models(fields.models) }) : null);
+  };
+  return record(own, (inner, name) => (name === "pools" ? record(inner, pool) : value(inner)));
 }
 
 const POOL_LIMITS = ["callsAtOnce", "requestsPerMinute", "tokensPerMinute"];
