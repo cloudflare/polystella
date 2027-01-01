@@ -76,8 +76,8 @@ export interface SavedCapacity {
   /** The calls of the last minute. By model, so they count in whatever pool it is in now. */
   started: [model: string, calls: StartedCalls[]][];
   /**
-   * Where the calls of every model count that is or was in a pool. Several for one that was taken out of a pool that is split now. It
-   * stays when nothing of the model counts any more: a provider's wait can be reported after the permit is over.
+   * Where the calls of every model count that is or was in exactly one pool. Several when it no longer is, and its old pool is split.
+   * It stays when nothing of the model counts any more: a provider's wait can be reported after the permit is over.
    */
   pools: [model: string, pool: string][];
   turns: [who: string, turn: number][];
@@ -110,16 +110,17 @@ const isTime = (value: unknown): value is number => Number.isFinite(value);
 const isWait = (entry: unknown): entry is [string, number] => Array.isArray(entry) && typeof entry[0] === "string" && isTime(entry[1]);
 
 /** A model in exactly one pool counts there. Any other one goes on where it counted before the deploy. */
-function poolsNow(before: SavedCapacity["pools"], { limits, models, poolsOf }: CheckedLimits): SavedCapacity["pools"] {
-  // Nobody says when a pool gets another name. So it goes on under its own, and wherever the models are that counted in it.
+function poolsNow(before: SavedCapacity["pools"], { limits, models, poolOf }: CheckedLimits): SavedCapacity["pools"] {
+  // Nobody says when a pool gets another name. So it goes on under its own, and wherever the models are that counted in it. Not where
+  // one is in two pools by mistake: that would hold models that never shared a limit with it.
   const goesOnIn = (pool: string): string[] => {
-    const now = before.flatMap(([model, last]) => (last === pool ? poolsOf(model) : []));
+    const now = before.flatMap(([model, last]) => (last === pool ? (poolOf(model) ?? []) : []));
     return now.length === 0 || Object.hasOwn(limits.pools, pool) ? [pool, ...now] : now;
   };
   return [...new Set([...before.map(([model]) => model), ...models])].flatMap((model) => {
-    const pools = poolsOf(model);
-    const names = pools.length === 1 ? pools : before.flatMap(([name, old]) => (name === model ? goesOnIn(old) : []));
-    return [...new Set(names)].map((name): [string, string] => [model, name]);
+    const pool = poolOf(model);
+    const last = before.flatMap(([name, old]) => (name === model ? goesOnIn(old) : []));
+    return [...new Set(pool === undefined ? last : [pool])].map((name): [string, string] => [model, name]);
   });
 }
 
@@ -150,16 +151,16 @@ export class CapacityDecisions {
   #answers: (() => void)[] = [];
 
   constructor(checked: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
-    const { limits, poolsOf, problemWith } = checked;
+    const { limits, poolOf, problemWith } = checked;
     this.#limits = limits;
     const before = isCurrent(state) ? state.pools : [];
     this.#pools = poolsNow(before, checked);
     // The next deploy has to know these pools, also when nobody asks for a call until then.
     this.#isChanged = JSON.stringify(before) !== JSON.stringify(this.#pools);
     const hasPools = Object.keys(limits.pools).length > 0;
-    const countsIn = Map.groupBy(hasPools ? this.#pools : [], ([model]) => model);
-    this.#poolOf = (model) => poolsOf(model)[0] ?? model;
-    this.#countsIn = (model, pool) => countsIn.get(model)?.some(([, name]) => name === pool) ?? model === pool;
+    const poolsOf = Map.groupBy(hasPools ? this.#pools : [], ([model]) => model);
+    this.#poolOf = (model) => poolOf(model) ?? model;
+    this.#countsIn = (model, pool) => poolsOf.get(model)?.some(([, name]) => name === pool) ?? model === pool;
     this.#problemWith = problemWith;
     if (state === undefined) return;
     if (isCurrent(state)) {

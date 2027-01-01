@@ -971,12 +971,20 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         }
       });
 
-      it("count the last calls of one that is taken out with the others of its pool, also while those are in two by mistake", async () => {
+      it("hold no other pool when one of them is in two by mistake, also after a restart", async () => {
+        const fourth = "workers-ai/model-d/main-key";
         for (const { limit, no } of limitsOf4) {
-          await begin({ pools: pools({ shared: both }, limit) });
+          await begin({ slots: 20, pools: pools({ left: [MODEL, fourth], right: [OTHER_MODEL, THIRD_MODEL] }, limit) });
+          await permits(2, () => user({ model: MODEL }));
           await permits(4, () => user({ model: OTHER_MODEL }));
-          await world.restart({ pools: pools({ next: [MODEL, THIRD_MODEL], more: [MODEL] }, limit) });
-          expect(await user({ model: THIRD_MODEL })).toEqual({ granted: false, ...no });
+          // The first is in both now, and the second in none.
+          const mistake = { slots: 20, pools: pools({ left: [MODEL, fourth], right: [MODEL, THIRD_MODEL] }, limit) };
+          for (let restarts = 0; restarts < 3; restarts += 1) {
+            await world.restart(mistake);
+            expect(await user({ model: THIRD_MODEL })).toEqual({ granted: false, ...no });
+          }
+          await permits(2, () => user({ model: fourth }));
+          expect(await user({ model: fourth })).toEqual({ granted: false, ...no });
         }
       });
 
@@ -1083,15 +1091,15 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
           const { permit } = answer;
           held = [...held.filter(({ id, expiresAt }) => id !== permit.id && expiresAt > Date.now()), permit];
           calls.push({ model: permit.model, at: Date.now(), tokens });
-          const { poolsOf, problemWith } = checkLimits(limits);
+          const { poolOf, problemWith } = checkLimits(limits);
           expect(problemWith(permit.model), `seed ${seed}`).toBeUndefined();
-          const [pool = permit.model] = poolsOf(permit.model);
+          const pool = poolOf(permit.model) ?? permit.model;
           const { callsAtOnce = Infinity, requestsPerMinute = Infinity, tokensPerMinute = Infinity } = limits.pools?.[pool] ?? {};
-          const lastMinute = calls.filter(({ model, at }) => poolsOf(model)[0] === pool && at > Date.now() - MINUTE);
+          const lastMinute = calls.filter(({ model, at }) => poolOf(model) === pool && at > Date.now() - MINUTE);
           const most = (name: string, value: number, limit: number) =>
             expect(value, `seed ${seed}: ${name}, ${what}`).toBeLessThanOrEqual(limit);
           most("slots", held.length, limits.slots);
-          most("calls at once", held.filter(({ model }) => poolsOf(model)[0] === pool).length, callsAtOnce);
+          most("calls at once", held.filter(({ model }) => poolOf(model) === pool).length, callsAtOnce);
           most("requests", lastMinute.length, requestsPerMinute);
           most(
             "tokens",
