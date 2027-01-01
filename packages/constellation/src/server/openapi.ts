@@ -65,7 +65,7 @@ export const WORKSPACE: About = {
   version: "0.1.0",
   description: `What the workspace, Constellation's own web app, reads. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.
 
-Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. A refusal also has a \`code\` that stays the same when its words change; an unexpected error, \`500\`, has none.`,
+Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. A refusal also has a \`code\` that stays the same when its words change. An unexpected error, \`500\`, has none, and neither has the \`404\` or \`405\` for an address or method that doesn't exist, such as a name its parameter doesn't allow.`,
   securitySchemes: {
     personSignIn: {
       type: "apiKey",

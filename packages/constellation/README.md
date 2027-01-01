@@ -861,7 +861,7 @@ A read that refuses says why in `code`, which stays the same when the words in `
 | `ENTRY_NOT_FOUND`, `RULE_NOT_FOUND`, `DRAFT_NOT_FOUND`, `REQUEST_NOT_FOUND` | 404    | There is no such entry, rule, draft or request.                                                 |
 | `PUBLISHING_NOW`                                                            | 503    | People kept publishing while this was read. Send it again after `Retry-After` seconds.          |
 
-There can be new codes later, so treat one you don't know by its status. Most writes have no code yet. Approving, returning or withdrawing a request that is closed answers 409 with `REQUEST_CLOSED`. An unknown path answers 404, and a known one with another method 405, both without a code.
+There can be new codes later, so treat one you don't know by its status. Most writes have no code yet. Approving, returning or withdrawing a request that is closed answers 409 with `REQUEST_CLOSED`. An unknown path answers 404, also when a name in it can't exist, and a known one with another method 405, both without a code.
 
 In the overview, a request has no `changes`. It has `changeCount` and `scopes`, the layers it writes to, and the web app loads the changes when someone opens the request. A request made before this version was installed has both worked out by the database on every load, until it's settled. Once settled, it says `changeCount: 0` and no `scopes`. After an update, a browser tab from before it is told to reload when it next publishes or changes anything; saving to the draft goes on working.
 

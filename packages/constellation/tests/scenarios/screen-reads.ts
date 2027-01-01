@@ -102,6 +102,8 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         snapshots,
         admins: [ADMIN],
         identity: async (request) => {
+          const machine = request.headers.get("x-test-machine");
+          if (machine) return { machine };
           const email = request.headers.get("x-test-person");
           return email ? { email, name: NAMES[email] } : null;
         },
@@ -472,11 +474,13 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
       });
 
       it("tells nobody else whether something is there, by any method", async () => {
-        const account = await call<{ key: { secret: string } }>("/api/service-accounts", {
+        const account = await call<{ id: string; key: { secret: string } }>("/api/service-accounts", {
           ...{ name: "Robot", grants: [{ project: "*", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft"] }] },
           key: { name: "Key" },
         });
         expect(account.status).toBe(200);
+        const subject = "4567cdef.access";
+        await write(`/api/service-accounts/${account.body.id}/identities`, { name: "Linked machine", subject });
         const [drafted] = await save(aTerm("drafted", BLOG_DE, "Drafted"), null, EDITOR);
         expect(drafted?.ref).toBe("term:drafted");
         await write("/api/requests", { drafts: await save(aTerm("asked", BLOG_DE, "Ask"), null, EDITOR), note: "" }, EDITOR);
@@ -484,6 +488,7 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         const callers: [name: string, headers: Record<string, string>][] = [
           ["signed out", {}],
           ["a service account", { authorization: `Bearer ${account.body.key.secret}` }],
+          ["a linked machine", { "x-test-machine": subject }],
           ["a wrong key", { authorization: `Bearer cst_${"b".repeat(43)}` }],
         ];
         for (const [there, missing] of [
@@ -502,6 +507,8 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
             known.map(({ status }) => status),
             there,
           ).toEqual([200, 404]);
+          const statements: string[] = [];
+          beforeRead = async (sql) => statements.push(sql);
           for (const [name, headers] of callers) {
             for (const method of ["GET", "HEAD", "POST", "DELETE"]) {
               const answers = await Promise.all(
@@ -516,6 +523,8 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
               expect(answers[0]?.status, `${name}: ${method} ${there}`).toBe(method === "GET" || method === "HEAD" ? 401 : 405);
             }
           }
+          beforeRead = undefined;
+          expect(statements, there).toEqual([]);
         }
       });
 
@@ -591,6 +600,9 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
           afterRead = () => db.batch([{ sql: "INSERT INTO publishes (number) VALUES (?)", params: [++number] }]);
           const { status, body, headers } = await call(path);
           expect([status, body.code, headers.get("retry-after")], path).toEqual([503, "PUBLISHING_NOW", "2"]);
+          const asHead = { method: "HEAD", headers: { "x-test-person": ADMIN } };
+          const head = await app.fetch(new Request(`https://constellation.test${path}`, asHead));
+          expect([head.status, head.headers.get("retry-after"), await head.text()], path).toEqual([503, "2", ""]);
         }
       });
     });
