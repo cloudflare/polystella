@@ -480,8 +480,9 @@ The deployment picks one identity: Cloudflare Access (`access()`), the
 built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 (`trustedHeader()`, see assumption 3).
 
-- **Addresses:** the app finds a request's route by its address as sent. An
-  address it doesn't have gets 404 and a wrong method 405 with `Allow`, both
+- **Addresses:** the app finds a request's route by its address as sent,
+  once the URL standard has resolved its dot segments (`/../`). An address it
+  doesn't have gets 404 and a wrong method 405 with `Allow`, both
   before sign-in and without a database call, so they say only what this
   published code says too. Names in an address are decoded once, then checked
   as a whole; one that can't exist is a 404. Whether a project, source, draft,

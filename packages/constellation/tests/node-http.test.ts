@@ -97,9 +97,10 @@ describe("nodeHandler", () => {
       "/%",
       "/%00",
     ]) {
-      for (const accept of ["text/html,*/*;q=0.8", "*/*"]) {
+      const browser = { accept: "text/html,*/*;q=0.8", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+      for (const headers of [browser, { accept: "*/*" }] as Record<string, string>[]) {
         for (const method of ["GET", "HEAD"]) {
-          const res = await call(path, { method, headers: { accept } });
+          const res = await call(path, { method, headers });
           expect(res.status, `${method} ${path}`).toBe(404);
           expect(res.body, path).toBe(method === "HEAD" ? "" : '{"error":"Not found"}');
         }
@@ -121,9 +122,11 @@ describe("nodeHandler", () => {
     expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
     expect(res.headers["x-frame-options"]).toBeUndefined();
 
-    const missing = await call("/assets/missing.js");
-    expect(missing.status).toBe(404);
-    expect(missing.body).not.toContain("<title>");
+    for (const path of ["/assets/missing.js", "/assets/..%2f", "/assets/..%2findex.html", "/assets/%2e%2e%2findex.html"]) {
+      const missing = await call(path);
+      expect(missing.status, path).toBe(404);
+      expect(missing.body, path).not.toContain("<title>");
+    }
   });
 
   it("serves the API reference's pages and files, and sends /reference to /reference/", async () => {
@@ -266,6 +269,12 @@ describe("nodeHandler", () => {
     const res = await call("/api/nope");
     expect(res.status).toBe(404);
     expect(res.headers["content-type"]).toMatch(/^application\/json/);
+  });
+
+  it("answers a TRACE, which a Request can't be, like any other method no route takes", async () => {
+    const known = await call("/health", { method: "TRACE" });
+    expect([known.status, known.headers.allow]).toEqual([405, "GET, HEAD"]);
+    expect((await call("/api/nope", { method: "TRACE" })).status).toBe(404);
   });
 
   it("refuses a body over the cap like any other request, whether or not its length is known", async () => {

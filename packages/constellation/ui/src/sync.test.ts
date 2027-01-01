@@ -770,7 +770,7 @@ describe("asking a question", () => {
 describe("a method the server doesn't take", () => {
   const html = () => new Response("<h1>405</h1>", { status: 405, statusText: "Method Not Allowed" });
   const answers = [failure(405, "Method not allowed"), html()];
-  const offersReload = expect.stringMatching(/reloading this page can help.*haven't saved/) as string;
+  const offersReload = expect.stringMatching(/Copy any text you haven't saved, then reload this page/) as string;
 
   it("offers a reload without saying why, for a question, a read and the first load", async () => {
     for (const ask of ["ask", "read", "aside"] as const) {

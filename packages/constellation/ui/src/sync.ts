@@ -25,7 +25,7 @@ export class HttpError extends Error {
 
 // The server and this page differ, or something in between refuses it. Nobody can tell which, so this only says what can help.
 const WRONG_METHOD =
-  "Constellation didn't accept this request. If it was just updated, reloading this page can help. Copy any text you haven't saved first.";
+  "Constellation didn't accept this request. Copy any text you haven't saved, then reload this page. That can help if Constellation was just updated.";
 
 async function errorOf(response: Response): Promise<HttpError> {
   const body = (await response.json().catch(() => null)) as Partial<EntriesAnswer & { error: unknown; code: unknown }> | null;

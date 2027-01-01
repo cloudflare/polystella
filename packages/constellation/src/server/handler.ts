@@ -2068,7 +2068,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       context.error = errorDetail(error);
       throw new HttpError(507, NO_ROOM_LEFT);
     } finally {
-      if (route.signIn !== "none") size.warn();
+      // A signed-out POST writes too. Health checks and the API document stay off the database.
+      if (route.signIn !== "none" || route.method === "POST") size.warn();
     }
   }
 

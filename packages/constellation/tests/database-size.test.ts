@@ -11,6 +11,22 @@ import { translationApp } from "./translate-app.js";
 // tests/workerd/database-size.test.ts runs the same scenario on the built package with D1 and R2.
 defineDatabaseSizeScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
 
+it("warns about an almost full database when someone who isn't signed in yet adds to it", async () => {
+  const printed = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const app = createConstellation({
+    db: { ...sqlite(), usedBytes: () => 1_900_000 },
+    snapshots: memorySnapshots(),
+    identity: passkeys({ origin: "https://constellation.test" }),
+    admins: ["inger@example.com"],
+    maxDatabaseBytes: 2_000_000,
+  });
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body: "{}" };
+  const response = await app.fetch(new Request("https://constellation.test/api/auth/sign-in/options", init));
+  expect(response.status).toBe(200);
+  expect(printed.mock.calls).toEqual([[expect.stringMatching(/^The database is almost full/)]]);
+  printed.mockRestore();
+});
+
 /** An app on `db`, called as Inger, its admin, or with a key. */
 function appOn(db = sqlite()) {
   const app = readingEverything(previewing(createConstellation))({

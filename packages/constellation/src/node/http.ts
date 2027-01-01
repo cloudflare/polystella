@@ -60,7 +60,8 @@ export async function toRequest(
   for (const [name, value] of Object.entries(req.headers)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, item);
   }
-  const method = req.method ?? "GET";
+  // A Request can't be a TRACE. No route takes one, so any name that none has gets the same 404 or 405.
+  const method = req.method === "TRACE" ? "OTHER" : (req.method ?? "GET");
   // `duplex` is what lets the refusal below be a stream; the DOM's own type leaves it out.
   const init: RequestInit & { duplex: "half" } = { method, headers, duplex: "half", ...(signal ? { signal } : {}) };
   if (method === "GET" || method === "HEAD") return new Request(url, init);
@@ -132,8 +133,10 @@ export function nodeHandler({
     } catch {
       return undefined;
     }
+    // A climb that is still here was encoded, and /assets/..%2f would be the page under a name that is cached for a year.
+    if (decoded.includes("\0") || decoded.split(/[\\/]/).includes("..")) return undefined;
     const path = resolve(root, `.${decoded}`);
-    return !decoded.includes("\0") && `${path}${sep}`.startsWith(root + sep) ? path : undefined;
+    return `${path}${sep}`.startsWith(root + sep) ? path : undefined;
   }
 
   /** The file at `path`: the file itself, or a folder's index.html. */
