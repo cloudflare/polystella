@@ -393,7 +393,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         const got: string[] = [];
         const want: string[] = [];
         for (const method of ["OPTIONS", "PATCH", "PROPFIND"]) {
-          for (const row of [ANYONE[0], ANYONE[3], SIGNED_IN[1], MACHINE[0], MACHINE[3]] as Row[]) {
+          for (const row of [ANYONE[0], ANYONE[3], OVERVIEW_ROW, MACHINE[0], MACHINE[3]] as Row[]) {
             for (const actor of ["signedOut", "account", "admin"] as const) {
               await h.forget();
               const { line: answer } = await h.ask(app, { method, path: row.path, headers: headers[actor] });

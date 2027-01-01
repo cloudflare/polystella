@@ -146,6 +146,12 @@ describe("the workspace document", () => {
     expect(JSON.stringify(workspace)).not.toContain("date-time");
   });
 
+  it("lets no answer but 404 and 405 through for a name the parameter's pattern refuses", async () => {
+    const sent = new Request("https://constellation.test/api/drafts/discard");
+    expect(await problemsOf(sent, new Response(null, { status: 405 }))).toEqual([]);
+    expect(await problemsOf(sent, Response.json({}))).toEqual([expect.stringContaining("a name the document refuses")]);
+  });
+
   it("has an example of every answer that works, which fits its schema", async () => {
     type Content = Record<string, { example?: unknown; schema: object } | undefined>;
     type Operation = { responses: Record<string, { content: Content; headers: object }> };

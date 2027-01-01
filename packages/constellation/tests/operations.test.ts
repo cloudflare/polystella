@@ -426,7 +426,7 @@ describe("what operations say they answer", () => {
     const named = Object.values(document.paths).flatMap((methods) =>
       Object.values(methods as Record<string, { security: object[] }>).flatMap(({ security }) => security.flatMap(Object.keys)),
     );
-    expect(Object.keys(securitySchemes)).toEqual(expect.arrayContaining(named));
+    expect(Object.keys(document.components.securitySchemes)).toEqual(expect.arrayContaining(named));
     expect(Object.keys(document.paths["/api/v1/requests"] ?? {})).toEqual(["post", "get"]);
     const validator = new Validator();
     expect(await validator.validate(structuredClone(document))).toEqual({ valid: true });

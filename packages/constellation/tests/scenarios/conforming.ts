@@ -56,12 +56,9 @@ function mismatch(schema: object, value: unknown, schemas: unknown, kind: string
   return validate(value) ? [] : [`${ajv.errorsText(validate.errors)} in ${JSON.stringify(value)?.slice(0, 1_000)}`];
 }
 
-/** Whether a path's names are ones its parameters allow, which `discard` isn't for a draft's ref. */
-function fits({ pattern, operations }: (typeof PATHS)[number], pathname: string): boolean {
-  const found = pattern.exec(pathname);
-  if (!found) return false;
-  const parameters = Object.values(operations).flatMap((operation) => operation?.parameters ?? []);
-  return Object.entries(found.groups ?? {}).every(([name, sent]) => {
+/** Whether the path's names are ones the operation's parameters allow, which `discard` isn't for a draft's ref. */
+function fits({ parameters = [] }: Operation, names: Record<string, string>): boolean {
+  return Object.entries(names).every(([name, sent]) => {
     const allowed = parameters.find((parameter) => parameter.in === "path" && parameter.name === name)?.schema.pattern;
     try {
       return new RegExp(allowed ?? "").test(decodeURIComponent(sent));
@@ -75,9 +72,9 @@ function fits({ pattern, operations }: (typeof PATHS)[number], pathname: string)
 function documented(request: Request, paths = PATHS) {
   const { pathname } = new URL(request.url);
   const method = request.method.toLowerCase();
-  const path = paths.find((path) => path.operations[method] && fits(path, pathname));
+  const path = paths.find(({ pattern, operations }) => pattern.test(pathname) && operations[method]);
   const operation = path?.operations[method];
-  return path && operation ? { ...path, operation } : undefined;
+  return path && operation ? { ...path, operation, fits: fits(operation, path.pattern.exec(pathname)?.groups ?? {}) } : undefined;
 }
 
 /** Why a request the app accepted, or its answer, isn't what the document says. `sent` is a copy of the request. */
@@ -88,6 +85,8 @@ export async function problemsOf(sent: Request, response: Response, paths = PATH
   if (!found) return [];
   const { operation, document, closedSchemas } = found;
   const where = `${sent.method} ${pathname} answered ${response.status}`;
+  // No route takes such a name, as for GET /api/drafts/discard, which only looks like a draft's address.
+  if (!found.fits) return response.status === 404 || response.status === 405 ? [] : [`${where}, for a name the document refuses`];
   const declared = operation.responses[response.status];
   if (!declared) return [`${where}, a status the document doesn't have`];
   const headers = Object.keys(declared.headers).map((name) => name.toLowerCase());
