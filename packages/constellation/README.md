@@ -62,7 +62,7 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 | root               | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                                                                                    |
 | `/server`          | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in.                                                        |
 | `/cloudflare`      | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                                                                            |
-| `/cloudflare/jobs` | For background jobs, which don't exist yet: `CapacityObject`, the Durable Object that decides who may call the AI next, and `durableCapacity()`, which asks it. Loads only on Workers.                            |
+| `/cloudflare/jobs` | For [sharing the AI's capacity](#sharing-the-ais-capacity): `CapacityObject`, the Durable Object that decides who may call the AI next, and `durableCapacity()`, which asks it. Loads only on Workers.            |
 | `/node`            | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`. `nodeCapacity()` is the same as `CapacityObject` for one Node process. |
 | `dist/ui`          | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                                                                                  |
 | `template/`        | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                                                                                      |
@@ -142,7 +142,7 @@ export default {
 };
 ```
 
-<a id="wait-until"></a>**`waitUntil`** lets the app finish small jobs after its answer, or once the caller has left: finishing a database update that a translation request stopped waiting for, reading [model prices](#model-prices), and giving back or saving under the [`Idempotency-Key`](#repeating-a-request) of a translation request. A Worker without it can stop them halfway. Node needs none. It used to be part of `modelPrices`: an app that still sets it there stops at startup, and the message names the new place.
+<a id="wait-until"></a>**`waitUntil`** lets the app finish small jobs after its answer, or once the caller has left: finishing a database update that a translation request stopped waiting for, reading [model prices](#model-prices), giving back a slot of the [shared capacity](#sharing-the-ais-capacity), and giving back or saving under the [`Idempotency-Key`](#repeating-a-request) of a translation request. A Worker without it can stop them halfway. Node needs none. It used to be part of `modelPrices`: an app that still sets it there stops at startup, and the message names the new place.
 
 ```jsonc
 // wrangler.jsonc
@@ -531,12 +531,13 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 | `413`  | `REQUEST_TOO_LARGE`                                                                                                                                                                                                    | Send less at a time. `error` names the [limit](#limits-of-a-translation-request).                                                                                                                                       |
 | `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line.                                                                                                                      |
 | `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                                                                                                                                        |
-| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                                                                                                                               |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error. A retry pays again, also when [`retryAfterSeconds`](#sharing-the-ais-capacity) says when some of the texts may get their turn.                |
 | `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                                                                                                                                    |
 | `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                                                                                                                                            |
+| `503`  | `CAPACITY_UNAVAILABLE`                                                                                                                                                                                                 | No call could start in time, because the installation [shares its AI capacity](#sharing-the-ais-capacity). Nothing was sent, so nothing was paid. Send the same request again after `Retry-After` seconds.              |
 | `504`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time, or try again later when `error` says so. A `504` without `results` ended before any call, so nothing was paid. |
 
-**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again, unless `error` says to try again later: then only the provider's rate limit used up the time, or it was over before any call could start. If that keeps happening, send fewer texts: the app may need too long to read them.
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again, unless `error` says to try again later: then only the provider's rate limit used up the time, or it was over before any call could start. If that keeps happening, send fewer texts: the app may need too long to read them. A `503` `CAPACITY_UNAVAILABLE` is the one to send again as it is, after `Retry-After` seconds and not sooner: it paid nothing. A `500` can have `retryAfterSeconds` too, for the texts that got no turn, but calls for others can have been sent, so repeating it can pay again.
 
 **Behind Cloudflare, an app on Node can lose the body of a `504`.** Cloudflare may put [its own error page](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504/) in its place, so the caller sees the status but not why. The app's log still has the record with `DEADLINE_EXCEEDED`. A partial result is a normal `200` and isn't affected.
 
@@ -614,7 +615,7 @@ A request over one of the other limits is refused with `REQUEST_TOO_LARGE` befor
 
 Apart from `replayBytes`, these are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
 
-**Four calls at once is also a limit of one request.** Nothing limits the calls of all requests together yet. One limit for the whole installation is planned with background jobs, as is a longest wait for a place in it: a fifth of the time limit, so 10 of the 50 seconds. This API has neither, so a request never waits for another request's calls.
+**Four calls at once is also a limit of one request.** Nothing limits the calls of all requests together, so a request never waits for another one's calls, unless the installation [shares its AI capacity](#sharing-the-ais-capacity).
 
 **A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
 
@@ -671,6 +672,95 @@ Set the first-token timeout in the [model settings](#model-settings). It only wo
 
 - **On Node,** `nodeHandler` notices when the connection closes. If you call `toRequest` yourself, pass it a signal that you abort then. A proxy in front has to close its own connection too; NGINX does.
 - **On Workers,** the platform cancels the request and its calls. The app hears of it, and logs it, from compatibility date `2026-11-17` or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; without either there is no log record. This was tested once on the open-source Workers runtime (workerd), with a connection that was reset. There, a connection that was closed normally went unnoticed and the calls ran to their end. `wrangler dev` never passed either on, and production hasn't been tested.
+
+### Sharing the AI's capacity
+
+Without this, every request calls the AI on its own, so many at once can use up what your provider allows, and everybody gets rate limits. With `capacity`, one place in the installation gives out the slots: **a translation request asks for one before each call and gives it back after it.** Background jobs, which don't exist yet, will ask at the same place, and they can never take the slots that are kept for people who wait. **It is optional.** Leave it out, and every request works as it does without this section. It will be required once background jobs are on.
+
+On Workers, that place is a Durable Object:
+
+```ts
+import { CapacityObject, durableCapacity } from "@cloudflare/polystella-constellation/cloudflare/jobs";
+
+export class AiCapacity extends CapacityObject<Env> {
+  protected limits() {
+    return {
+      slots: 20,
+      userSlots: 5,
+      pools: {
+        // Two models that share one limit at the provider.
+        "claude-opus": { models: ["claude-opus-5-6", "claude-opus-5-5"], requestsPerMinute: 4000 },
+        // Without `models`, the name is the model.
+        "claude-haiku-5-5": { requestsPerMinute: 4000 },
+        // No limit of its own, on purpose.
+        "claude-sonnet-5-6": {},
+      },
+    };
+  }
+  // Will wake background jobs. There are none yet.
+  protected wake() {}
+}
+
+createConstellation({
+  // …
+  waitUntil,
+  capacity: durableCapacity(env.CAPACITY),
+});
+```
+
+```jsonc
+// wrangler.jsonc
+{
+  "durable_objects": { "bindings": [{ "name": "CAPACITY", "class_name": "AiCapacity" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AiCapacity"] }],
+}
+```
+
+On Node, it is a table in the app's own database: `capacity: nodeCapacity(db, { limits: { … }, wake: () => {} })`, from `/node`.
+
+**The numbers to set:**
+
+| Limit             | Default | What it means                                                                                                                                                                              |
+| :---------------- | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slots`           | 8       | Calls at once in the whole installation. One request uses up to four, so 8 are two busy requests.                                                                                          |
+| `userSlots`       | 2       | Slots kept for people who wait, even while they are idle. People can use the others too while no job wants them.                                                                           |
+| `backgroundSlots` | 1       | Slots that people leave to background jobs while one waits.                                                                                                                                |
+| `pools`           | none    | What your provider allows, by pool: `callsAtOnce`, `requestsPerMinute` and `tokensPerMinute` for all its `models` together. Without any pool, only `slots` counts.                         |
+| `permitMs`        | 165,000 | How long a slot stays taken when nobody gives it back, such as after a crash. Set it above your longest [`timeMs`](#limits-of-a-translation-request): a call that takes longer is cut off. |
+
+People and jobs share each limit of a pool in the same proportion as the slots: with the defaults, a quarter of 300 requests a minute is kept for people.
+
+**Pools.** As soon as you set one, every model in `models.available` needs to be in exactly one, also a model that is only used after others. A model that a pool names counts only there, so it can't have a lower limit of its own. A model that you give another `id` starts at zero.
+
+**A mistake never means “no limit”:** a model without a pool or in two, a limit with a wrong name or without a value. [`/ready`](#health-and-readiness) then answers `503`, and a translation whose chain has such a model gets `500` `MODEL_SETTINGS_INVALID` before anything is sent, also when only the last model is wrong. The log names the model. Translations with other models, and glossaries, go on. Both judge by the limits the coordinator runs with. After a deploy that adds the first pool on Workers, those can still be the old ones for some minutes: `/ready` already says `200`, and until then only the slots hold, not your provider's limits.
+
+**What a request does without a free slot:**
+
+- **It waits for its first one for at most a fifth of its [time limit](#limits-of-a-translation-request),** so up to 10 of the 50 seconds, once for all its locales and models. The check of the limits is part of it. The last half second is for the coordinator's answer: a slot that gets free only then isn't waited for. If the first model of the chain has none by then, it takes one of the next model that is free. If there is none, or it is already clear that none comes in time, the answer is `503` `CAPACITY_UNAVAILABLE`, or a `500` `TRANSLATION_FAILED` when something else is wrong too, such as a message that can't be read. Either way, nothing was sent and nothing was paid.
+- **These 10 seconds are also all it waits for a model that has another one after it,** over all its locales, calls and retries. Once they are used up, it takes such a model only when that has a free slot right then, and otherwise the next one. So one document can have texts from two models. For the last model of a chain, after the first call, only the request's own time limit counts.
+- **Whatever gets no slot until time runs out** fails with `CAPACITY_UNAVAILABLE`, and what is finished is the answer: a `200`. If nothing is, the answer is the same `503` as long as no call was sent and no text failed for another reason. Otherwise it is a `500` `TRANSLATION_FAILED`.
+- **A call that is larger than a whole minute of its model's `tokensPerMinute`** is never sent, and doesn't go to another model because of that. Its texts fail with `SEGMENT_TOO_LARGE`, or the request with `REQUEST_TOO_LARGE` when that is true for every call and nothing else is wrong.
+- **When the coordinator can't be reached,** no further call starts, and the texts still to do count as without a slot. Before the first call, that is the same answer, and the [log](#request-ids-and-logs) has the coordinator's error. Later, the answer is what is finished, or a `500` when nothing is. No answer from it counts the same, once the wait is over.
+
+A repeat that gets a kept answer, and a request that is refused, need no slot.
+
+**When to try again** is in `retryAfterSeconds` in the body, whenever a text has `CAPACITY_UNAVAILABLE`, whatever the status. A `503` has the same number in `Retry-After`. It is the time until a limit per minute opens again, or until the end of the pause your provider asked for, which can be hours. For each text the first model of its chain to open counts, and then the text that waits longest. When only the slots are taken, nobody knows, and it is 5 seconds. After a `503` or `500`, repeat with the same [`Idempotency-Key`](#repeating-a-request). A `200` is kept, so send its missing texts with a new one.
+
+**What it costs.** Counted on a local Workers runtime, for one call to the AI:
+
+| What happens                                                       | Requests to the Durable Object | Rows written |
+| :----------------------------------------------------------------- | -----------------------------: | -----------: |
+| It gets a slot at once                                             |                              2 |            2 |
+| It waits for its slot                                              |                              2 |            1 |
+| It gets none                                                       |                              1 |            0 |
+| It gives its slot back while a background job is in line for one   |                              2 |            4 |
+| Each further 25 seconds it waits                                   |                              1 |            0 |
+| Once for each request, to check the limits                         |                              1 |            0 |
+| It asks a model that has no slot, before the next model takes over |                              1 |            0 |
+
+So the 100,000 rows a day of the Workers Free plan are enough for about 50,000 calls to the AI, or 25,000 when every slot goes on to a job.
+
+**On Workers,** [`waitUntil`](#wait-until) is needed to give a slot back when the caller has left. Without it, the slot can stay taken for `permitMs`. Cloudflare lets that work go on for up to 30 seconds after the answer, so a slot that the coordinator grants even later also stays taken until then. The app also has to [hear that the caller left](#limits-of-a-translation-request), or the calls of a request that nobody waits for keep their slots.
 
 ## Model settings
 
@@ -730,7 +820,7 @@ The screen leads with the chain each language ends up with, such as “Portuguê
 
 Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language (the ones content is written in included, since a request can translate into them) unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project lists any more stay stored and can only be reset. They still apply to translation requests into that language while a project or content source is written in it, and otherwise apply nowhere. The Models screen lists stored settings its pickers can't select, with a Reset button.
 
-If the deployment later drops a model a chain names, requests for that chain fail with `MODEL_SETTINGS_INVALID`, and the log names the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
+If the deployment later drops a model a chain names, requests for that chain fail with `MODEL_SETTINGS_INVALID`, and the log names the layer, until someone changes it. The same code stands for [a model without limits](#sharing-the-ais-capacity) in an installation that shares its capacity. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
 
 `resolveModelSettings` (root export) works out each request's settings. [A request](#instructions-and-model) may name a model and replace the limits within the deployment's. A model outside the effective list is an error, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once translations are cached: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
 
@@ -792,7 +882,7 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 
 `route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error, a failed readiness check and a [full database](#when-the-database-fills-up) add `error`, the last one also to requests that succeed: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
 
-A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a [repeated](#repeating-a-request) one only `replayOf`. When the caller leaves or time runs out before the calls can start, the record has only the `code` too, `CANCELLED` or `DEADLINE_EXCEEDED`. After that it is the longer one, for a caller who left with the `status` `cancelled` and what was spent. An `Idempotency-Key` is never logged. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
+A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a [repeated](#repeating-a-request) one only `replayOf`. When the caller leaves or time runs out before the calls can start, the record has only the `code` too, `CANCELLED` or `DEADLINE_EXCEEDED`. After that it is the longer one, for a caller who left with the `status` `cancelled` and what was spent. With [shared capacity](#sharing-the-ais-capacity), `waitedMs` says how long the request waited for its first slot, also when it was turned away with `CAPACITY_UNAVAILABLE`. An `Idempotency-Key` is never logged. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
@@ -800,12 +890,12 @@ A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower ca
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                                                       |
-| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                  |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, or `translator` throws. |
+| Endpoint      | Says                                                                                                                                                                                                                                       |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                                                                                                                  |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, `translator` throws, or the [shared capacity](#sharing-the-ais-capacity) doesn't answer or has a mistake in its limits. |
 
-`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`. A database that is [almost or completely full](#when-the-database-fills-up) is ready too.
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`. A database that is [almost or completely full](#when-the-database-fills-up) is ready too. So can an app be right after a deploy, while its shared capacity still runs the version before and gives no slots: translations then answer `503` for some minutes, and nothing is sent.
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 

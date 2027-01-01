@@ -18,10 +18,16 @@ Read the JSON `error` message and `code` when present. Even a failed request can
 | `409` | Idempotency conflict                                                  | [Check the replay code](/api/idempotency/) before resending.                                      |
 | `413` | `REQUEST_TOO_LARGE`, `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`           | [Reduce the request](/api/limits/) or split the named text.                                       |
 | `499` | `CANCELLED`                                                           | The caller disconnected. Check client timeouts.                                                   |
-| `500` | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                      | Ask the operator to check the model chain or glossary storage.                                    |
+| `500` | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                      | Ask the operator to check the model chain, the limits set for its models, or glossary storage.    |
 | `500` | `TRANSLATION_FAILED`                                                  | No locale returned usable text. Inspect the segment errors.                                       |
 | `501` | `TRANSLATION_OFF`                                                     | Ask the operator to [enable translation](/constellation/models/).                                 |
+| `503` | `CAPACITY_UNAVAILABLE`                                                | Send the same request again after `Retry-After` seconds. Nothing was paid.                        |
 | `504` | `DEADLINE_EXCEEDED`                                                   | Send less content, or wait if the message says to try later. Without `results`, nothing was paid. |
+
+Only an installation that shares its AI capacity between requests answers `CAPACITY_UNAVAILABLE`: every slot for a model call is taken, or the provider asked to wait. In a partial `200` or a `500`, the same code marks each text that got no slot, and `retryAfterSeconds` says how long to wait before sending those texts again.
+
+- After a `503` or `500`, use the same `Idempotency-Key`. Repeating a `500` can pay again.
+- After a `200`, whose answer is kept, send the missing texts with a new key.
 
 ## Find the failed text
 

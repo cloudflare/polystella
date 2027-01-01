@@ -1,5 +1,6 @@
 import type { ModelPrice } from "@cloudflare/polystella-core";
 
+import type { Capacity } from "../capacity/capacity.js";
 import {
   type ApprovalRequest,
   type Change,
@@ -193,6 +194,11 @@ export interface ConstellationOptions {
   translator?: TranslatorFactory | undefined;
   /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
   translationLimits?: Partial<TranslationLimits> | undefined;
+  /**
+   * Shares the AI's capacity with background work: a translation request then asks for a slot before each of its calls. `nodeCapacity`
+   * on Node, `durableCapacity` with `waitUntil` on Workers. Unset, requests call without asking.
+   */
+  capacity?: Capacity | undefined;
   /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
   waitUntil?: ((work: Promise<unknown>) => void) | undefined;
   /** The most bytes `db` can hold: D1's limit on your plan, or your own on Node. From 80% on, admins see a warning. Unset, nobody does. */
@@ -282,6 +288,9 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   TRANSLATION_OFF: 501,
   CAPACITY_UNAVAILABLE: 503,
 };
+
+const retryAfter = (seconds: number | undefined): Record<string, string> =>
+  seconds === undefined ? {} : { "retry-after": String(seconds) };
 
 /** Built by the first request for it. It is the same for every installation. */
 let openapi: ReturnType<typeof openapiDocument> | undefined;
@@ -1734,7 +1743,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         return { account, body, translator, catalog: priced?.catalog ?? catalog };
       });
       const result = await translateContent(
-        { ...services, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
+        { ...services, db, snapshots, capacity: options.capacity, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
         {
           account,
           body,
@@ -1745,14 +1754,18 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           log: (record) => (context.translation = record),
         },
       );
-      return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+      return json(
+        { requestId: context.requestId, ...result },
+        result.code ? TRANSLATION_STATUS[result.code] : 200,
+        retryAfter(result.code === "CAPACITY_UNAVAILABLE" ? result.retryAfterSeconds : undefined),
+      );
     } catch (error) {
       if (!(error instanceof TranslationRequestError)) throw error;
       context.translation ??= { code: error.code };
       if (error.cause !== undefined) context.error = errorDetail(error.cause);
       const { message, code, retryAfterSeconds } = error;
-      const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
-      return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
+      const told = code === "CAPACITY_UNAVAILABLE" ? { retryAfterSeconds } : {};
+      return json({ error: message, code, ...told }, TRANSLATION_STATUS[code], retryAfter(retryAfterSeconds));
     }
   }
 
@@ -1869,7 +1882,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     async fetch(request) {
       const response = await answerLogged(request, options.log, async (context) => {
         // Before migrating, so /health answers while storage is down.
-        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
+        const health = await healthRoute(request, context, {
+          db,
+          snapshots,
+          admins: options.admins,
+          migrated,
+          makeTranslators,
+          capacity: options.capacity,
+          modelIds: catalog?.available.map(({ id }) => id) ?? [],
+        });
         if (health) return health;
         // Public, so ahead of the service account check, and needs no database.
         const { pathname } = new URL(request.url);

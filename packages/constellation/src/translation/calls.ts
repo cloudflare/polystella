@@ -5,6 +5,7 @@ import {
   addTokenUsage,
   emptyTokenUsage,
   estimateCostUsd,
+  estimatePromptTokens,
   isModelUnavailableError,
   isOutputExhaustedError,
   isPermanentProviderError,
@@ -15,6 +16,7 @@ import {
 import * as z from "zod";
 import type { ModelCatalog } from "../models.js";
 import type { Leave } from "./gate.js";
+import type { ModelPermits } from "./permits.js";
 import { hasStrayMarker, losesFence } from "./text.js";
 
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
@@ -79,6 +81,15 @@ function errorKind(error: unknown): string {
   return status === 200 ? "other" : `http_${status}`;
 }
 
+export interface Prompt {
+  systemPrompt: string;
+  userPrompt: string;
+}
+
+/** What a call will use, input and output, by estimate: a translation is about as long as the texts, which are the user prompt. */
+export const callTokensOf = ({ systemPrompt, userPrompt }: Prompt): number =>
+  estimatePromptTokens({ systemPrompt, userPrompt }) + estimatePromptTokens({ systemPrompt: "", userPrompt });
+
 /** What the calls for one target locale share. */
 export interface CallScope {
   /** Waits for one of the request's places and resolves to the function that gives it back. */
@@ -109,26 +120,44 @@ export async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | u
 /**
  * `inner` behind the request's gate, with every call counted under `modelId`, the id settings and prices use.
  * Core's own counts won't do: they include calls that never left the gate and miss those of a permanent error.
+ * With `permits`, no call goes out without one.
  */
-export const meteredTranslator = (inner: Translator, modelId: string, { enter, lastCallAt, calls, refused }: CallScope): Translator => ({
+export const meteredTranslator = (
+  inner: Translator,
+  modelId: string,
+  { enter, lastCallAt, calls, refused }: CallScope,
+  permits?: ModelPermits,
+): Translator => ({
   modelId,
   async translate(systemPrompt, userPrompt, signal, onResponse) {
-    const leave = await enter(signal);
+    const prompt = { systemPrompt, userPrompt };
+    const first = permits?.takeFirst(prompt);
+    let permit = first?.permit;
+    const leave = first?.leave ?? (await enter(signal));
     const call: ProviderCall = { modelId };
+    let retryAfterMs: number | undefined;
     try {
       signal?.throwIfAborted();
       const known = refused.get(modelId) ?? refused.get(userPrompt);
       if (known) throw known;
+      if (!permit) permits?.check(prompt);
       // Batches and locales stop by timers of their own. The first to stop would pass its place to one that doesn't know yet
       // that time is up, whose call is cut off at once and still paid, and so on. So late ones only wait for their timer.
       if (Date.now() >= lastCallAt) await untilAborted(new Promise<never>(() => undefined), signal);
+      let callSignal = signal;
+      if (permits) {
+        permit ??= await permits.ask(prompt, signal);
+        const permitEnds = permit.start();
+        callSignal = AbortSignal.any(signal ? [signal, permitEnds] : [permitEnds]);
+        callSignal.throwIfAborted();
+      }
       calls.push(call);
       try {
-        const sent = inner.translate(systemPrompt, userPrompt, signal, (info) => {
+        const sent = inner.translate(systemPrompt, userPrompt, callSignal, (info) => {
           call.info = info;
           onResponse?.(info);
         });
-        const reply = await untilAborted(sent, signal);
+        const reply = await untilAborted(sent, callSignal);
         call.answered = true;
         // The tag is how Core recognizes a reply it should discard and ask for again.
         if (hasStrayMarker(reply, userPrompt) || losesFence(reply, userPrompt))
@@ -136,6 +165,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
         return reply;
       } catch (error) {
         if (!signal?.aborted) call.error = errorKind(error);
+        retryAfterMs = providerErrorInfo(error)?.retryAfterMs;
         if (!isPermanentProviderError(error)) throw error;
         // Core ends the whole locale on a permanent error, throwing away paragraphs already paid for. As an ordinary error
         // it fails only these paragraphs, and asking again gets the same answer without another call.
@@ -144,7 +174,11 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
         refused.set(unavailable ? modelId : userPrompt, refusal);
         throw refusal;
       }
+    } catch (error) {
+      throw permits ? permits.reasonFor(prompt, error) : error;
     } finally {
+      const { inputTokens = 0, outputTokens = 0 } = call.info ?? {};
+      permit?.giveBack({ tokens: inputTokens + outputTokens, retryAfterMs });
       leave(call.error === "http_429" ? "rate limited" : call.answered && "answered");
     }
   },

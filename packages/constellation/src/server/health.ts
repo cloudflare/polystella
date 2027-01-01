@@ -1,3 +1,4 @@
+import { type Capacity, checkLimits } from "../capacity/capacity.js";
 import { json } from "./http.js";
 import type { SnapshotStore } from "./ports.js";
 import { type RequestContext, errorDetail } from "./request-log.js";
@@ -10,10 +11,21 @@ interface Installation {
   migrated: () => Promise<void>;
   /** Makes a translator for every model offered, as a request with no stored model settings would; nothing when translation is off. */
   makeTranslators: () => void;
+  capacity: Capacity | undefined;
+  /** Every model offered. */
+  modelIds: string[];
 }
 
 /** What has to work before an installation is ready. Checks cost nothing: no model call. */
-const checksOf = ({ db, snapshots, admins, migrated, makeTranslators }: Installation): Record<string, () => Promise<unknown>> => ({
+const checksOf = ({
+  db,
+  snapshots,
+  admins,
+  migrated,
+  makeTranslators,
+  capacity,
+  modelIds,
+}: Installation): Record<string, () => Promise<unknown>> => ({
   settings: async () => {
     if (!admins.some((email) => email.trim() !== "")) throw new Error("admins is empty");
   },
@@ -25,6 +37,13 @@ const checksOf = ({ db, snapshots, admins, migrated, makeTranslators }: Installa
   "snapshot store": async () => snapshots.get("ready"),
   // A factory throws when its provider's settings are incomplete, which a Worker can't find out at startup.
   translator: async () => makeTranslators(),
+  // By what the coordinator runs with, which can be older than this app for some minutes after a deploy.
+  capacity: async () => {
+    if (!capacity) return;
+    const { problemWith } = checkLimits((await capacity.status()).limits);
+    const problems = new Set(modelIds.flatMap((id) => problemWith(id) ?? []));
+    if (problems.size > 0) throw new Error([...problems].join("; "));
+  },
 });
 
 async function failedChecks(installation: Installation): Promise<string[]> {
