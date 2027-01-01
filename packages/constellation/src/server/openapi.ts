@@ -11,7 +11,7 @@ import { ID } from "./parse.js";
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.2.0";
+const API_VERSION = "1.3.0";
 
 type Schema = Record<string, unknown>;
 
@@ -303,7 +303,9 @@ function bundleOperation(operationId: string, summary: string, parameters: Schem
     get: {
       operationId,
       summary,
-      description: "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+      description:
+        "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist. " +
+        "HEAD works too, and doesn't count as a download.",
       security: serviceAccount,
       parameters: [idPath("project", "The project's id."), idPath("source", "The content source's id."), ...parameters],
       responses: {
@@ -365,10 +367,12 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
           },
         },
       },
-      "/glossaries/{project}/{source}.json": bundleOperation("getGlossaryBundle", "Get the pinned or latest release of a glossary", []),
-      "/glossaries/{project}/{source}@{release}.json": bundleOperation("getGlossaryBundleRelease", "Get an exact release of a glossary", [
-        { name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } },
-      ]),
+      "/api/v1/glossaries/{project}/{source}": bundleOperation("getGlossaryBundle", "Get the pinned or latest release of a glossary", []),
+      "/api/v1/glossaries/{project}/{source}/releases/{release}": bundleOperation(
+        "getGlossaryBundleRelease",
+        "Get an exact release of a glossary",
+        [{ name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } }],
+      ),
       "/health": {
         get: {
           operationId: "getHealth",

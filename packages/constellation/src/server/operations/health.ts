@@ -37,7 +37,6 @@ export const healthOperations = [
     method: "GET",
     path: "/health",
     params: {},
-    head: true,
     audience: "public",
     signIn: "none",
     answers: { 200: { description: "The process runs.", schema: z.object({ status: z.literal("ok") }) } },
@@ -48,7 +47,6 @@ export const healthOperations = [
     method: "GET",
     path: "/ready",
     params: {},
-    head: true,
     audience: "public",
     signIn: "none",
     answers: {

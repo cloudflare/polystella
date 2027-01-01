@@ -60,25 +60,24 @@ const answers = {
 };
 
 export const glossaryOperations = [
-  // First, because the log names both paths after the first one that fits.
   defineOperation({
     id: "getGlossaryBundle",
     method: "GET",
-    path: "/glossaries/{project}/{source}.json",
+    path: "/api/v1/glossaries/{project}/{source}",
     params: { project: ID, source: ID },
     audience: "public",
     signIn: "serviceAccount",
     answers,
-    handle: ({ caller, context, params }, { bundle }) => bundle(caller, context, params.project, params.source),
+    handle: (asked, { bundle }) => bundle(asked),
   }),
   defineOperation({
     id: "getGlossaryBundleRelease",
     method: "GET",
-    path: "/glossaries/{project}/{source}@{release}.json",
+    path: "/api/v1/glossaries/{project}/{source}/releases/{release}",
     params: { project: ID, source: ID, release: /^\d+$/ },
     audience: "public",
     signIn: "serviceAccount",
     answers,
-    handle: ({ caller, context, params }, { bundle }) => bundle(caller, context, params.project, params.source, params.release),
+    handle: (asked, { bundle }) => bundle(asked),
   }),
 ];

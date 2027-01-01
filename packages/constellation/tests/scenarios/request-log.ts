@@ -36,12 +36,12 @@ const PROJECT = {
   sources: [{ id: "default", name: "Default" }],
 };
 
-/** Every route's shape with one path that matches it; the Node test checks that the handlers' own paths are all in here. */
+/** Every route's path with one address that fits it; route-table.test.ts checks that the app has no others. */
 export const ROUTE_PATHS: [shape: string, path: string][] = [
   ["/health", "/health"],
   ["/ready", "/ready"],
-  ["/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json"],
-  ["/glossaries/{project}/{source}.json", "/glossaries/bookshop/default@1.json"],
+  ["/api/v1/glossaries/{project}/{source}", "/api/v1/glossaries/bookshop/default"],
+  ["/api/v1/glossaries/{project}/{source}/releases/{release}", "/api/v1/glossaries/bookshop/default/releases/1"],
   ["/api/v1/openapi.json", "/api/v1/openapi.json"],
   ["/api/v1/translate", "/api/v1/translate"],
   ["/api/v1/requests", "/api/v1/requests"],
@@ -68,6 +68,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     "model-prices",
     "model-prices/refresh",
   ].map((route): [string, string] => [`/api/${route}`, `/api/${route}`]),
+  ["/api/drafts/{ref}", "/api/drafts/dnt:d1"],
   ["/api/rules/{rule}/overrides", "/api/rules/tone/overrides"],
   ["/api/requests/{id}", "/api/requests/abc"],
   ["/api/requests/{id}/approve", "/api/requests/abc/approve"],
@@ -118,10 +119,12 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const record = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
       expect(record).toMatchObject({ requestId: id, status: response.status, durationMs: expect.any(Number) as number });
       const text = new TextDecoder().decode(bytes);
-      const body = response.headers.get("content-type")?.startsWith("application/json")
-        ? (JSON.parse(text) as Record<string, unknown>)
-        : {};
-      if (response.status >= 400) expect(body.requestId).toBe(id);
+      if (init.method === "HEAD") expect(text).toBe("");
+      const body =
+        text !== "" && response.headers.get("content-type")?.startsWith("application/json")
+          ? (JSON.parse(text) as Record<string, unknown>)
+          : {};
+      if (response.status >= 400 && init.method !== "HEAD") expect(body.requestId).toBe(id);
       return { status: response.status, id, body, text, record, headers: response.headers };
     }
 
@@ -189,9 +192,9 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       expect(unknown.status).toBe(404);
       expect(unknown.record.route).toBe("other");
 
-      const bundle = await call("/glossaries/bookshop/missing.json", { headers: { authorization: `Bearer ${key}` } });
+      const bundle = await call("/api/v1/glossaries/bookshop/missing", { headers: { authorization: `Bearer ${key}` } });
       expect(bundle.status).toBe(404);
-      expect(bundle.record).toMatchObject({ route: "/glossaries/{project}/{source}.json", serviceAccountId: accountId });
+      expect(bundle.record).toMatchObject({ route: "/api/v1/glossaries/{project}/{source}", serviceAccountId: accountId });
     });
 
     it("answers an unexpected error with a 500 without details, and logs it under the same id", async () => {
@@ -233,11 +236,11 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
     });
 
     it("sends a bundle's stored bytes unchanged, and names the service account in the log", async () => {
-      const bundle = await call("/glossaries/bookshop/default.json", { headers: { authorization: `Bearer ${key}` } });
+      const bundle = await call("/api/v1/glossaries/bookshop/default", { headers: { authorization: `Bearer ${key}` } });
       expect(bundle.status).toBe(200);
       const [release] = await db.all("SELECT snapshot FROM releases");
       expect(bundle.text).toBe(await snapshots.get(String(release?.snapshot)));
-      expect(bundle.record).toMatchObject({ route: "/glossaries/{project}/{source}.json", serviceAccountId: accountId });
+      expect(bundle.record).toMatchObject({ route: "/api/v1/glossaries/{project}/{source}", serviceAccountId: accountId });
     });
 
     it("adds the id to downloads and empty answers", async () => {
@@ -286,10 +289,12 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
     });
 
     it("logs every route under its shape, and anything else as other", async () => {
+      const withPasskeys = build({ identity: host.passkeys({ origin: ORIGIN }) });
       for (const [shape, path] of ROUTE_PATHS) {
         for (const method of ["GET", "POST"]) {
           const body = method === "GET" ? null : "{}";
-          const answer = await call(path, { method, headers: { "content-type": "application/json" }, body });
+          const on = path.startsWith("/api/auth/") ? withPasskeys : app;
+          const answer = await call(path, { method, headers: { "content-type": "application/json" }, body }, on);
           expect(answer.record, `${method} ${path}`).toMatchObject({ route: shape });
           expect(answer.status, `${method} ${path}`).toBeLessThan(500);
         }
@@ -363,7 +368,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const reader = await post("/api/service-accounts", { name: "Old", grants, key: { name: "CI" } });
       await publish({ ...cafe, sources: [cafe.sources[0]] });
       const authorization = `Bearer ${(reader.body.key as { secret: string }).secret}`;
-      const gone = await call("/glossaries/cafe/old.json", { headers: { authorization } });
+      const gone = await call("/api/v1/glossaries/cafe/old", { headers: { authorization } });
       expect(gone).toMatchObject({ status: 410, body: { error: "cafe/old was deleted" } });
       expect(gone.record.serviceAccountId).toEqual(expect.any(String));
     });
@@ -435,7 +440,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const leakyFormat = { id: "leaky", label: "Leaky", export: () => content };
       const cases: [string, RequestInit, Partial<ConstellationOptions>][] = [
         ["/api/overview", {}, { db: brokenDb }],
-        ["/glossaries/bookshop/default.json", bundle, { snapshots: { put: rejecting, get: rejecting } }],
+        ["/api/v1/glossaries/bookshop/default", bundle, { snapshots: { put: rejecting, get: rejecting } }],
         ["/api/auth/status", {}, { identity: host.passkeys({ origin: ORIGIN }), db: brokenDb }],
         ["/api/export?format=leaky&project=bookshop&locale=pt-PT", {}, { formats: [leakyFormat as never] }],
       ];
