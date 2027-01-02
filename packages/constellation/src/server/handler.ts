@@ -62,8 +62,7 @@ import { sameEntry } from "../merge.js";
 import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
 import { type TranslationLimits, callTimes, translationLimits } from "../translation/limits.js";
-import type { TranslationResult } from "../translation/outcomes.js";
-import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
+import { TranslationRequestError } from "../translation/request.js";
 import { type Wait, setUp } from "../translation/setup.js";
 import {
   type TranslationServices,
@@ -75,7 +74,7 @@ import {
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
 import { draftList, fullDraft, headlines, openedRequest } from "./drafts.js";
-import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
+import { MAX_BODY_BYTES, json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
   ID,
@@ -113,6 +112,7 @@ import { digestOfParts, loadChanged, projectParts, releasePart } from "./project
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, errorDetail } from "./request-log.js";
+import { TRANSLATION_STATUS } from "./operations/translate.js";
 import { routeRequests } from "./routing.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
@@ -268,37 +268,7 @@ export interface Constellation {
   fetch(request: Request): Promise<Response>;
 }
 
-/** The HTTP status for each reason a translation request fails: 4xx when the caller has to change something. */
-export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
-  INVALID_REQUEST: 400,
-  UNKNOWN_OPTION: 400,
-  SOURCE_LOCALE_REQUIRED: 400,
-  SAME_LOCALE: 400,
-  FORMAT_REQUIRED: 400,
-  OPTION_NOT_ALLOWED: 400,
-  INVALID_FIELDS: 400,
-  FIELDS_REQUIRED: 400,
-  INVALID_HINTS: 400,
-  INVALID_CONTENT: 400,
-  NOTHING_TO_TRANSLATE: 400,
-  SOURCE_NOT_AVAILABLE: 403,
-  TARGET_NOT_AVAILABLE: 403,
-  MODEL_NOT_AVAILABLE: 403,
-  REQUEST_TOO_LARGE: 413,
-  SEGMENT_TOO_LARGE: 413,
-  OUTPUT_TOO_LONG: 413,
-  REQUEST_IN_PROGRESS: 409,
-  IDEMPOTENCY_KEY_REUSED: 409,
-  ANSWER_NOT_KEPT: 409,
-  CANCELLED: 499,
-  MODEL_SETTINGS_INVALID: 500,
-  GLOSSARY_UNAVAILABLE: 500,
-  // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
-  // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
-  TRANSLATION_FAILED: 500,
-  DEADLINE_EXCEEDED: 504,
-  TRANSLATION_OFF: 501,
-};
+export { TRANSLATION_STATUS };
 
 /** Built by the first request for it. It is the same for every installation. */
 let openapi: ReturnType<typeof openapiDocument> | undefined;
@@ -1757,44 +1727,16 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     makeTranslators,
     requestLimits,
     bundle: bundleRoute,
+    publicDocument: () => (openapi ??= openapiDocument(OPERATIONS.filter(({ audience }) => audience === "public"))),
+    assertTranslates: () => void modelProvider(),
+    translate: translateRoute,
+    requestChanges: machineRequestRoute,
+    withdrawRequest: machineWithdrawRoute,
   };
 
   /** Every route: the operations, then those whose code is still here. */
   const routes: readonly Route[] = [
     ...OPERATIONS,
-    defineRoute({
-      method: "GET",
-      path: "/api/v1/openapi.json",
-      params: {},
-      signIn: "none",
-      handle: async () => json((openapi ??= openapiDocument(TRANSLATION_STATUS))),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/v1/translate",
-      params: {},
-      signIn: "serviceAccount",
-      timed: true,
-      assertOffered: () => void modelProvider(),
-      body: { maxBytes: () => requestLimits.bytes, coded: true },
-      handle: translateRoute,
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/v1/requests",
-      params: {},
-      signIn: "serviceAccount",
-      body: {},
-      handle: ({ caller, body }) => machineRequestRoute(caller, body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/v1/requests/{id}/withdraw",
-      params: { id: ID },
-      signIn: "serviceAccount",
-      body: "none",
-      handle: ({ caller, params }) => machineWithdrawRoute(caller, params.id),
-    }),
     defineRoute({
       method: "GET",
       path: "/api/state",
@@ -2007,7 +1949,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (route.method === "GET" || route.body === "none") return {};
     const { maxBytes, coded } = route.body;
     try {
-      return await readJson(request, maxBytes?.(services), wait);
+      const own = maxBytes?.(services) ?? MAX_BODY_BYTES;
+      return await readJson(request, own < MAX_BODY_BYTES ? own : MAX_BODY_BYTES, wait);
     } catch (error) {
       if (!coded || !(error instanceof HttpError)) throw error;
       if (error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);

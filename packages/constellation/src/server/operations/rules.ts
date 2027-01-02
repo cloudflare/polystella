@@ -10,6 +10,7 @@ export const ruleOperations = [
     method: "GET",
     path: "/api/rules/{rule}/overrides",
     params: { rule: ID },
+    summary: "List the layers with their own version of a rule",
     audience: "workspace",
     signIn: "person",
     answers: {

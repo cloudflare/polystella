@@ -37,6 +37,8 @@ export const healthOperations = [
     method: "GET",
     path: "/health",
     params: {},
+    summary: "Check that the app is running",
+    description: "Touches no storage. HEAD works too.",
     audience: "public",
     signIn: "none",
     answers: { 200: { description: "The process runs.", schema: z.object({ status: z.literal("ok") }) } },
@@ -47,6 +49,8 @@ export const healthOperations = [
     method: "GET",
     path: "/ready",
     params: {},
+    summary: "Check that the app can serve requests",
+    description: "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
     audience: "public",
     signIn: "none",
     answers: {

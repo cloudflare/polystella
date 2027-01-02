@@ -497,8 +497,8 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   Client ID (32 hex characters, then `.access`) in `common_name`, as Access
   signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
-- `POST` bodies must be JSON, and are read only once the caller has signed in
-  where a route asks for that.
+- A `POST` body must be JSON where the route takes one, and is read only once the caller has signed in
+  where a route asks for that. The Node host may have received one before that.
 - **Sign-in per route:** each route names who may call it (a person, a service
   account or anyone), checked before its handler runs. No sign-in depends on a
   path pattern or on the router, Hono, which only finds the route. A route

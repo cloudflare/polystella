@@ -24,6 +24,13 @@ export interface Services {
   requestLimits: TranslationLimits;
   /** A release's glossaries: the one named, or else the pinned or newest. */
   bundle(asked: Omit<AskedByAccount, "params"> & { params: { project: string; source: string; release?: string } }): Promise<Response>;
+  /** The OpenAPI document of the operations whose audience is "public". */
+  publicDocument(): object;
+  /** Throws `TRANSLATION_OFF` when this installation has no model provider. */
+  assertTranslates(): void;
+  translate(asked: AskedByAccount): Promise<Response>;
+  requestChanges(caller: MachineCaller, body: Record<string, unknown>): Promise<Response>;
+  withdrawRequest(caller: MachineCaller, id: string): Promise<Response>;
 }
 
 /** The names between braces in a path. Each is a whole part of it, from one slash to the next. */
@@ -61,8 +68,8 @@ export interface AskedByAccount<Path extends string = string> extends Asked<Path
 
 /** Who may use a route, checked before its handler runs. The handler checks their grants. */
 type SignIn<Path extends string> =
-  | { signIn: "none"; handle: (asked: Asked<Path>, services: Services) => Promise<Response> }
-  | { signIn: "person"; handle: (asked: AskedByPerson<Path>, services: Services) => Promise<Response> }
+  | { signIn: "none"; timed?: never; handle: (asked: Asked<Path>, services: Services) => Promise<Response> }
+  | { signIn: "person"; timed?: never; handle: (asked: AskedByPerson<Path>, services: Services) => Promise<Response> }
   | {
       signIn: "serviceAccount";
       /**
@@ -75,7 +82,7 @@ type SignIn<Path extends string> =
     };
 
 /** The JSON object a POST takes. It is read once the caller has signed in, and anything else is refused. */
-interface Body {
+export interface Body {
   /** The most bytes it may have, never above `MAX_BODY_BYTES`, which is the limit when this is unset. */
   maxBytes?: (services: Services) => number;
   /** Gives the refusal of a broken or too large one a code: `INVALID_REQUEST` or `REQUEST_TOO_LARGE`. */
@@ -93,22 +100,45 @@ export type Route<Path extends string = string> = SignIn<Path> &
     /** What each name in `path` may be, as a whole; flags don't count. Anything else is no such address. */
     params: Record<NamesIn<Path>, RegExp>;
     /** Throws when this installation doesn't offer it. Runs once the caller has signed in, before the body is read. */
-    assertOffered?: (services: Services) => void;
+    assertOffered?: (services: Services) => void | Promise<void>;
   };
 
-interface Answer {
-  description: string;
+/** What the API documents say of the headers an answer can have, by name. */
+export const ANSWER_HEADERS = {
+  "X-Request-Id": { required: true, description: "The app's ID for the request.", schema: { type: "string" } },
+  "Retry-After": {
+    description: "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS.",
+    schema: { type: "integer" },
+  },
+};
+
+/** What an API document says of a body. Nothing is checked with it: the handler checks what was sent, and says what is wrong with it. */
+export interface Described {
   schema: z.ZodType;
+  example?: object;
+}
+
+export interface Answer extends Described {
+  description: string;
+  /** Beside X-Request-Id, which every answer has. */
+  headers?: (keyof typeof ANSWER_HEADERS)[];
 }
 
 /** A route with what the API documents say about it. */
-export type Operation<Path extends string = string> = Route<Path> & {
-  id: string;
-  /** Which API document lists it. It grants and refuses nothing: `signIn` and the handler do. */
-  audience: "public" | "workspace";
-  /** By status. */
-  answers: Record<number, Answer>;
-};
+export type Operation<Path extends string = string> = Route<Path> &
+  ({ method: "GET" } | { method: "POST"; body: Described | "none" }) & {
+    id: string;
+    summary: string;
+    description?: string;
+    /** Of the names in `path`. Without a `schema`, a document shows the pattern. */
+    paramDocs?: { [Name in NamesIn<Path>]?: { description?: string; schema?: z.ZodType } };
+    /** The handler reads and checks them. */
+    requestHeaders?: Record<string, { description: string; pattern: RegExp }>;
+    /** Which API document lists it, "undocumented" for none yet. It grants and refuses nothing: `signIn` and the handler do. */
+    audience: "public" | "workspace" | "undocumented";
+    /** By status. */
+    answers: Record<number, Answer>;
+  };
 
 /** Checks a route's types: a missing sign-in rule, or a name in `path` without its `params`, doesn't compile. */
 export const defineRoute = <const Path extends string>(route: Route<Path>): Route => route as Route;
@@ -116,9 +146,9 @@ export const defineRoute = <const Path extends string>(route: Route<Path>): Rout
 /** `defineRoute` for an operation. */
 export const defineOperation = <const Path extends string>(operation: Operation<Path>): Operation => operation as Operation;
 
-const errorSchema = z.object({
-  error: z.string().describe("What went wrong, in words."),
-  requestId: z.string().describe("The same as the X-Request-Id header."),
-});
+export const requestId = z.string().describe("The same as the X-Request-Id header.");
+
+// Here and in the other definitions, a schema with an `id` is listed in the API document under that name.
+export const errorSchema = z.object({ error: z.string().describe("What went wrong, in words."), requestId }).meta({ id: "Error" });
 
 export const errorAnswer = (description: string): Answer => ({ description, schema: errorSchema });
