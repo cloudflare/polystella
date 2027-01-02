@@ -1342,6 +1342,7 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
 
       it.each([
         ["has no version", () => ({})],
+        ["is from the version that saved one pool for each model", () => ({ version: 2 })],
         ["isn't even an object", () => "nonsense"],
       ])("is as safe when it %s", async (_, change) => {
         await begin();

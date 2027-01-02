@@ -57,7 +57,7 @@ interface StartedCalls {
   tokens: number;
 }
 
-const VERSION = 2;
+const VERSION = 3;
 
 /**
  * What survives a restart, apart from who is in line. `pausedAt`, `reservedUntil` and `providerWaits` keep their place and meaning in
