@@ -201,7 +201,7 @@ export const publishOperations = [
     },
     answers: {
       200: SAVED,
-      ...refusals(...BODY_REFUSALS, "PIN_NOT_ALLOWED", "PROJECT_NOT_FOUND", "SOURCE_NOT_FOUND"),
+      ...refusals(...BODY_REFUSALS, "PIN_NOT_ALLOWED", "PROJECT_NOT_FOUND", "SOURCE_NOT_FOUND", "CHANGED_MEANWHILE"),
       500: SAVE_BROKE,
     },
     handle: ({ me, params, body }, { pinRelease }) => pinRelease(me, params.project, body),

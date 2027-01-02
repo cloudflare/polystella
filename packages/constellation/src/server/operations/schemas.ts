@@ -77,10 +77,10 @@ export const marker = z
     scope,
     list: listKind,
     key: z.string().describe("A ruleId, or the source text of the entry."),
-    ignoreCase: z.boolean().optional(),
+    ignoreCase: z.boolean().optional().describe("Never for a style rule."),
     state: openCodes(["on", "off"], { on: "Turns the inherited entry back on.", off: "Turns the inherited entry off." }),
   })
-  .meta({ id: "Marker" });
+  .meta({ id: "Marker", not: { required: ["ignoreCase"], properties: { list: { const: "rules" } } } });
 
 export const contentSource = z
   .object({

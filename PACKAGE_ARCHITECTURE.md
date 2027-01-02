@@ -229,13 +229,11 @@ API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
-The whole machine API (translation, glossary downloads, approval requests,
-health, readiness and the API description) and the web app's nine reads of
-glossary data are defined as operations in
+Every route is defined as an operation in
 [`server/operations/`](./packages/constellation/src/server/operations/): each
 holds its path, who may call it, the body it takes, its answers as `zod` schemas
-and its handler. `handler.ts` lists every other route, and runs the steps they
-all share (database, sign-in, body).
+and its handler. `handler.ts` runs the steps they all share (database, sign-in,
+body).
 [`server/routing.ts`](./packages/constellation/src/server/routing.ts) sends each
 request to its route with Hono.
 [`server/refusals.ts`](./packages/constellation/src/server/refusals.ts) has the

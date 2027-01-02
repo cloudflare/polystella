@@ -18,10 +18,10 @@ import {
 
 import type { ActivityEvent, Person } from "../model.js";
 import { json, newToken, sha256 } from "./http.js";
-import { type Asked, type AskedByPerson, type Route, defineRoute } from "./operations/operation.js";
+import type { Asked, AskedByPerson } from "./operations/operation.js";
 import { HttpError, object, string } from "./parse.js";
 import type { Identity } from "./ports.js";
-import { refusal } from "./refusals.js";
+import { refusal, refusalAt } from "./refusals.js";
 import type { SqlDatabase, SqlStatement, SqlValue } from "./sql.js";
 import { insertEvent } from "./store.js";
 
@@ -62,6 +62,7 @@ const INVALID = "Couldn't verify this passkey. Try again.";
 const LINK_GONE = "This sign-in link has expired or was already used. Ask an admin for a new one.";
 const RECOVERY_GONE =
   "This recovery link has expired, was already used or was replaced by a newer one. Ask the server operator for a new one.";
+const ALREADY_REGISTERED = "This passkey is already registered. Sign in with it instead.";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const secure = (config: PasskeySignIn): boolean => config.origin.startsWith("https:");
@@ -122,9 +123,9 @@ function clientDataOf(encoded: Uint8Array, type: ClientDataType, config: Passkey
   try {
     data = parseClientDataJSON(encoded);
   } catch {
-    throw new HttpError(400, INVALID);
+    throw refusal("PASSKEY_NOT_VERIFIED", INVALID);
   }
-  if (data.type !== type || data.crossOrigin === true) throw new HttpError(400, INVALID);
+  if (data.type !== type || data.crossOrigin === true) throw refusal("PASSKEY_NOT_VERIFIED", INVALID);
   if (data.origin !== config.origin) throw new HttpError(400, `Passkeys only work at ${config.origin}. Open Constellation there.`);
   return data;
 }
@@ -176,7 +177,8 @@ function signatureValid(algorithm: number, publicKey: string, hash: Uint8Array, 
 async function startChallenge(db: SqlDatabase, purpose: string, email: string | null, name: string | null, link: string | null) {
   const now = Date.now();
   const [open] = await db.all("SELECT COUNT(*) AS n FROM challenges WHERE purpose = ? AND expires_at > ?", [purpose, iso(now)]);
-  if (Number(open?.n ?? 0) >= MAX_OPEN_CHALLENGES) throw new HttpError(429, "Too many sign-ins at once. Try again in a few minutes.");
+  if (Number(open?.n ?? 0) >= MAX_OPEN_CHALLENGES)
+    throw refusal("TOO_MANY_SIGN_INS", "Too many sign-ins at once. Try again in a few minutes.");
   const challenge = newToken();
   await db.batch([
     { sql: "DELETE FROM challenges WHERE expires_at <= ?", params: [iso(now)] },
@@ -194,7 +196,7 @@ async function takeChallenge(db: SqlDatabase, challenge: Uint8Array, purpose: st
     encodeBase64urlNoPadding(challenge),
     iso(Date.now()),
   ]);
-  if (row?.purpose !== purpose) throw new HttpError(400, "This sign-in took too long or was already used. Try again.");
+  if (row?.purpose !== purpose) throw refusal("CHALLENGE_GONE", "This sign-in took too long or was already used. Try again.");
   return { email: text(row.email) ?? "", name: text(row.name), link: text(row.link) };
 }
 
@@ -210,14 +212,15 @@ async function startSession(db: SqlDatabase, config: PasskeySignIn, email: strin
       params: [hash, email, iso(now + SESSION_MS), passkeyId, email],
     },
   ]);
-  if ((await db.all("SELECT 1 FROM sessions WHERE hash = ?", [hash])).length === 0) throw new HttpError(401, "Your access was removed");
+  if ((await db.all("SELECT 1 FROM sessions WHERE hash = ?", [hash])).length === 0)
+    throw refusal("PASSKEY_NOT_REGISTERED", "Your access was removed");
   return json({ ok: true }, 200, { "set-cookie": sessionCookie(config, token, SESSION_MS / 1000) });
 }
 
 const anyPasskey = async (db: SqlDatabase): Promise<boolean> => (await db.all("SELECT 1 FROM passkeys LIMIT 1")).length > 0;
 
-/** The routes of first setup, sign-in links, passkey sign-in and sign-out. Without passkeys, the app has none of them. */
-export function authRoutes({ db, config, admins, event, written, commit }: AuthDeps): Route[] {
+/** First setup, sign-in links, passkey sign-in and sign-out, as the operations in `operations/auth.ts` use them. */
+export function passkeyAuth({ db, config, admins, event, written, commit }: AuthDeps) {
   const rpId = new URL(config.origin).hostname;
 
   async function startRegistration({ body }: Asked): Promise<Response> {
@@ -229,21 +232,21 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
       if (body.token !== undefined) throw new HttpError(400, "Send a sign-in link or a recovery link, not both");
       link = await sha256(string(body.recovery, "recovery", 200));
       const [row] = await db.all("SELECT email FROM recovery_links WHERE hash = ? AND expires_at > ?", [link, iso(Date.now())]);
-      if (!row || !admins.has(String(row.email))) throw new HttpError(400, RECOVERY_GONE);
+      if (!row || !admins.has(String(row.email))) throw refusal("LINK_GONE", RECOVERY_GONE);
       purpose = "recover";
       email = String(row.email);
     } else if (body.token !== undefined) {
       link = await sha256(string(body.token, "token", 200));
       const [row] = await db.all("SELECT email FROM sign_in_links WHERE hash = ? AND expires_at > ?", [link, iso(Date.now())]);
-      if (!row) throw new HttpError(400, LINK_GONE);
+      if (!row) throw refusal("LINK_GONE", LINK_GONE);
       purpose = "link";
       email = String(row.email);
     } else {
       purpose = "setup";
       email = emailOf(body.email);
       name = string(body.name ?? "", "name", 200).trim() || null;
-      if (await anyPasskey(db)) throw new HttpError(409, "Constellation is already set up. Sign in instead.");
-      if (!admins.has(email)) throw new HttpError(403, "Use the email of one of the admins set on the server");
+      if (await anyPasskey(db)) throw refusal("ALREADY_SET_UP", "Constellation is already set up. Sign in instead.");
+      if (!admins.has(email)) throw refusal("ADMIN_EMAIL_NEEDED", "Use the email of one of the admins set on the server");
     }
     const challenge = await startChallenge(db, purpose, email, name, link);
     // A recovery replaces the old passkeys, so the device may make a new one even where an old one lives.
@@ -275,25 +278,25 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
     const link = body.token === undefined ? null : await sha256(string(body.token, "token", 200));
     if (recovery && link) throw new HttpError(400, "Send a sign-in link or a recovery link, not both");
     const pending = await takeChallenge(db, clientData.challenge, recovery ? "recover" : link ? "link" : "setup");
-    if (pending.link !== (recovery ?? link)) throw new HttpError(400, INVALID);
+    if (pending.link !== (recovery ?? link)) throw refusal("PASSKEY_NOT_VERIFIED", INVALID);
 
     let auth;
     try {
       auth = parseAttestationObject(bytes(response.attestationObject, "credential.response.attestationObject")).authenticatorData;
     } catch (error) {
-      throw error instanceof HttpError ? error : new HttpError(400, INVALID);
+      throw error instanceof HttpError ? error : refusal("PASSKEY_NOT_VERIFIED", INVALID);
     }
-    if (!auth.verifyRelyingPartyIdHash(rpId) || !auth.userPresent || !auth.credential) throw new HttpError(400, INVALID);
+    if (!auth.verifyRelyingPartyIdHash(rpId) || !auth.userPresent || !auth.credential) throw refusal("PASSKEY_NOT_VERIFIED", INVALID);
     const id = encodeBase64urlNoPadding(auth.credential.id);
-    if (id !== credential.id) throw new HttpError(400, INVALID);
+    if (id !== credential.id) throw refusal("PASSKEY_NOT_VERIFIED", INVALID);
     const { algorithm, publicKey } = storedKey(auth.credential.publicKey);
     const email = pending.email;
     const name = (body.name === undefined ? "" : string(body.name, "name", 200).trim()) || pending.name;
     const now = iso(Date.now());
-    if (recovery && !admins.has(email)) throw new HttpError(400, RECOVERY_GONE);
+    if (recovery && !admins.has(email)) throw refusal("LINK_GONE", RECOVERY_GONE);
     // Checked first, so "this passkey exists now" below can only mean this request added it.
     if ((await db.all("SELECT 1 FROM passkeys WHERE id = ?", [id])).length > 0) {
-      throw new HttpError(409, "This passkey is already registered. Sign in with it instead.");
+      throw refusal("PASSKEY_ALREADY_REGISTERED", ALREADY_REGISTERED);
     }
     // The guard re-checks inside the write, so two people finishing setup, or one link used twice, can't both win.
     const guard = recovery
@@ -340,13 +343,13 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
         },
       ]);
     } catch (error) {
-      if (String(error).includes("UNIQUE")) throw new HttpError(409, "This passkey is already registered. Sign in with it instead.");
+      if (String(error).includes("UNIQUE constraint failed: passkeys.id")) throw refusal("PASSKEY_ALREADY_REGISTERED", ALREADY_REGISTERED);
       throw error;
     }
     const [stored] = await db.all("SELECT email FROM passkeys WHERE id = ?", [id]);
     if (stored?.email !== email) {
-      if (recovery) throw new HttpError(400, RECOVERY_GONE);
-      throw link ? new HttpError(400, LINK_GONE) : new HttpError(409, "Someone else finished setting up first. Sign in instead.");
+      if (recovery) throw refusal("LINK_GONE", RECOVERY_GONE);
+      throw link ? refusal("LINK_GONE", LINK_GONE) : refusal("ALREADY_SET_UP", "Someone else finished setting up first. Sign in instead.");
     }
     return startSession(db, config, email, id);
   }
@@ -364,13 +367,13 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
     await takeChallenge(db, clientData.challenge, "sign-in");
     const id = string(credential.id, "credential.id", 1000);
     const [row] = await db.all("SELECT email, public_key, algorithm, counter FROM passkeys WHERE id = ?", [id]);
-    if (!row) throw new HttpError(401, "This passkey isn't registered here. Ask an admin for a sign-in link.");
+    if (!row) throw refusal("PASSKEY_NOT_REGISTERED", "This passkey isn't registered here. Ask an admin for a sign-in link.");
     const authenticatorData = bytes(response.authenticatorData, "credential.response.authenticatorData");
     let auth;
     try {
       auth = parseAuthenticatorData(authenticatorData);
     } catch {
-      throw new HttpError(401, INVALID);
+      throw refusalAt(401, "PASSKEY_NOT_VERIFIED", INVALID);
     }
     const counter = Number(row.counter);
     // A counter that doesn't move forward means a cloned authenticator; synced passkeys always send 0.
@@ -383,7 +386,7 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
       replayed ||
       !signatureValid(Number(row.algorithm), String(row.public_key), hash, signature)
     ) {
-      throw new HttpError(401, INVALID);
+      throw refusalAt(401, "PASSKEY_NOT_VERIFIED", INVALID);
     }
     await db.batch([
       {
@@ -453,44 +456,18 @@ export function authRoutes({ db, config, admins, event, written, commit }: AuthD
     return {};
   }
 
-  /** A route for callers who aren't signed in yet. It still takes only JSON, which another site's form can't post. */
-  const open = (path: string, handle: (asked: Asked) => Promise<Response>): Route =>
-    defineRoute({
-      method: "POST",
-      path,
-      params: {},
-      signIn: "none",
-      body: {},
-      async handle(asked, { migrated }) {
-        await migrated();
-        return handle(asked);
-      },
-    });
-
-  return [
-    defineRoute({
-      method: "GET",
-      path: "/api/auth/status",
-      params: {},
-      signIn: "none",
-      async handle(_asked, { migrated }) {
-        await migrated();
-        return json({ setup: !(await anyPasskey(db)) });
-      },
-    }),
-    open("/api/auth/register/options", startRegistration),
-    open("/api/auth/register/verify", register),
-    open("/api/auth/sign-in/options", startSignIn),
-    open("/api/auth/sign-in/verify", signIn),
-    open("/api/auth/sign-out", signOut),
-    defineRoute({ method: "POST", path: "/api/auth/links", params: {}, signIn: "person", body: {}, handle: makeLink }),
-    defineRoute({
-      method: "POST",
-      path: "/api/auth/revoke",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => removeAccess(asked)),
-    }),
-  ];
+  return {
+    async status(): Promise<Response> {
+      return json({ setup: !(await anyPasskey(db)) });
+    },
+    startRegistration,
+    register,
+    startSignIn,
+    signIn,
+    signOut,
+    makeLink,
+    removeAccess: (asked: AskedByPerson): Promise<Response> => written(asked.me, () => removeAccess(asked)),
+  };
 }
+
+export type PasskeyAuth = ReturnType<typeof passkeyAuth>;

@@ -5,10 +5,12 @@ import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
 import { parseEntity } from "../src/server/parse.js";
 import workspace from "../workspace-openapi.json" with { type: "json" };
-import { ADMIN, type Harness, harness } from "./scenarios/route-harness.js";
+import { sha256 } from "../src/sha256.js";
+import { Authenticator, type Options } from "./scenarios/authenticator.js";
+import { ADMIN, type Harness, ORIGIN, harness } from "./scenarios/route-harness.js";
 
 // The document only describes what people send, and parse.ts checks it. These send the same bodies to both. Every body the app
-// takes has to fit the document, apart from what it leaves unread. Where the app is stricter, the case is listed by name, so a
+// takes has to fit the document. Where the app is stricter, the case is listed by name, so a
 // new difference fails.
 
 type Body = Record<string, unknown>;
@@ -192,7 +194,7 @@ describe("an entry that is sent", () => {
     ["a term for every locale", changed("term", { scope: { ...LAYER, locale: "global" } })],
     ["a marker in the lowest layer", changed("marker", { scope: GLOBAL })],
     ["a marker of a term for every locale", changed("marker", { list: "terms", scope: { ...LAYER, locale: "global" } })],
-    ["a marker of a rule whose key is no id", changed("marker", { list: "rules", key: "two words" })],
+    ["a marker of a rule whose key is no id", changed("marker", { list: "rules", key: "two words", ignoreCase: undefined })],
     ["a shared layer of one content source", changed("dnt", { scope: { ...GLOBAL, source: "app" } })],
     ["a project with a reserved id", changed("project", { id: "shared" })],
     ["a content source with a reserved id", changed("project", { sources: [app, { ...messages, id: "all" }] })],
@@ -216,23 +218,42 @@ describe("an entry that is sent", () => {
     expect([takes(entity), fits(entity)]).toEqual([false, true]);
   });
 
-  it("can have a wrong value where the app never reads one: a rule's marker has no ignoreCase", () => {
-    const marker = changed("marker", { list: "rules", key: "tone", ignoreCase: "?!" });
-    expect([takes(marker), fits(marker)]).toEqual([true, false]);
-    expect(parseEntity(marker).value).toMatchObject({ ignoreCase: undefined });
+  it("has no ignoreCase as the marker of a rule, for the app and for the document", () => {
+    const marker = (ignoreCase?: unknown, list = "rules") => changed("marker", { list, key: "tone", ignoreCase });
+    for (const value of [true, false, null, "?!"]) expect([takes(marker(value)), fits(marker(value))]).toEqual([false, false]);
+    for (const sent of [marker(), marker(true, "dnt"), marker(true, "terms")]) expect([takes(sent), fits(sent)]).toEqual([true, true]);
   });
 });
 
 describe("a body that is sent", () => {
   let h: Harness;
   let app: ReturnType<Harness["app"]>;
-  const headers = { "x-test-person": ADMIN, "content-type": "application/json" };
+  const headers = {
+    ...{ "x-test-person": ADMIN, cookie: "__Host-constellation-session=inger" },
+    "content-type": "application/json",
+  };
+  const must = (path: string, body: unknown) => h.must(app, path, body, headers);
   let count = 0;
 
   beforeEach(async () => {
     h = harness({ createConstellation, passkeys, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) });
-    app = h.app({ formats: [{ id: "my-csv", label: "CSV", import: () => [] }] });
+    const options = {
+      formats: [{ id: "my-csv", label: "CSV", import: () => [] }],
+      models: { available: [{ id: "alpha" }, { id: "example-model" }] },
+      modelPrices: { workersAI: { binding: { models: async () => [] } } },
+    };
+    // The same storage behind both ways to sign in.
+    const [withHeaders, withPasskeys] = [h.app(options), h.app({ ...options, identity: passkeys({ origin: ORIGIN }) })];
+    app = {
+      fetch: (request) => (new URL(request.url).pathname.startsWith("/api/auth/") ? withPasskeys : withHeaders).fetch(request),
+    };
     await h.seed(app);
+    await h.db.batch([
+      {
+        sql: "INSERT INTO sessions (hash, email, expires_at) VALUES (?, ?, '2999-01-01T00:00:00.000Z')",
+        params: [await sha256("inger"), ADMIN],
+      },
+    ]);
   });
 
   const word = () => ({ kind: "dnt", value: { id: `n${++count}`, scope: LAYER, term: `n${count}` } });
@@ -246,22 +267,35 @@ describe("a body that is sent", () => {
     return String((requests as Body[]).find((r) => r.note === note)?.id);
   }
 
+  const linkToken = async () => String((await must("/api/auth/links", { email: ADMIN })).url).split("#sign-in=")[1];
+  async function registration(): Promise<{ device: Authenticator; body: object }> {
+    const [device, token] = [await Authenticator.create(), await linkToken()];
+    const { options } = (await must("/api/auth/register/options", { token })) as { options: Options };
+    return { device, body: { credential: shortened(await device.register(options, ORIGIN)), token, name: "Inger" } };
+  }
+  /** Without the fields the app never looks at, and which the document leaves out. */
+  const shortened = ({ id, response }: { id: string; response: object }) => ({ id, response });
+  const GRANT = { project: "bookshop", source: "default", locale: "pt-PT" };
+  const account = { name: "Build", grants: [{ ...GRANT, locale: "*", permissions: ["glossary:read"] }] };
+  const WRONG_ID = "text, empty, long";
+  const WRONG_GRANT = ["project", "source", "locale"].map((field) => `grants.0.${field}: ${WRONG_ID}`);
+  const WRONG_ACCOUNT = ["name: empty", ...WRONG_GRANT, "grants.0.permissions: list, many", `grants.0.permissions.0: ${WRONG_ID}`];
+  const WRONG_EMAIL = { stricter: ["email: text, empty"] };
+  const madeAccount = async () => String((await must("/api/service-accounts", { ...account, name: `n${++count}` })).id);
+
   interface Sends {
     /** The operation's path in the document. */
     path: keyof typeof workspace.paths;
     body: () => Promise<object>;
-    /** The request the path is about, for those that close one. */
+    /** What the `{id}` in the path is. */
     id?: () => Promise<string>;
+    /** Its challenge is used up by most refusals too. */
+    once?: true;
     stricter?: string[];
-    unread?: string[];
   }
   const PUBLISHED = { kind: "dnt", value: { id: "d1", scope: { project: "shared", source: "all", locale: "global" }, term: "Bookshop" } };
   const movePins = [{ project: "bookshop", source: "default" }];
-  /** The app leaves out what isn't a list, and reads each pin that is in one. */
-  const MOVE_PINS = {
-    stricter: ["movePins.0.project: text, empty, long", "movePins.0.source: text, empty, long"],
-    unread: ["movePins: null, number, text, empty, object"],
-  };
+  const MOVE_PINS = { stricter: ["movePins.0.project: text, empty, long", "movePins.0.source: text, empty, long"] };
   const SENDS: Record<string, Sends> = {
     import: {
       path: "/api/import",
@@ -320,6 +354,132 @@ describe("a body that is sent", () => {
         return { flags: [{ ref: "dnt:d1", at: "now" }] };
       },
     },
+    "a person": {
+      path: "/api/people",
+      body: async () => ({ email: "noor@example.com", name: "Noor", grants: [GRANT] }),
+      stricter: ["email: text, empty", ...WRONG_GRANT],
+    },
+    "model settings": {
+      path: "/api/model-settings",
+      async body() {
+        const { modelSettings } = await h.must(app, "/api/overview");
+        return {
+          scope: LAYER,
+          settings: {
+            ...{ chain: ["alpha"], allowed: ["alpha"], maxTokens: 1000, temperature: 0.5, timeoutMs: 60_000 },
+            ...{ firstTokenTimeoutMs: 60_000, idleTimeoutMs: 60_000 },
+          },
+          revision: (modelSettings as Body[])[0]?.revision ?? 0,
+        };
+      },
+      stricter: [
+        ...["project", "source", "locale"].map((field) => `scope.${field}: ${WRONG_ID}`),
+        "settings.chain: list, many",
+        `settings.chain.0: ${WRONG_ID}`,
+        "settings.allowed: list, many",
+        `settings.allowed.0: ${WRONG_ID}`,
+        // The numbers that have to be whole.
+        ...["maxTokens", "timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"].map((field) => `settings.${field}: number`),
+      ],
+    },
+    "a model's price": {
+      path: "/api/model-prices",
+      body: async () => ({ model: "alpha", price: { inputPerMillion: ++count, outputPerMillion: 2, cachedInputPerMillion: 0.5 } }),
+      stricter: ["model: text, empty"],
+    },
+    "price refresh": {
+      path: "/api/model-prices/refresh",
+      body: async () => (await h.db.batch([{ sql: "DELETE FROM model_price_refreshes" }]), {}),
+    },
+    "new service account": {
+      path: "/api/service-accounts",
+      body: async () => ({ ...account, key: { name: "CI", expiresAt: "2999-01-01" } }),
+      stricter: [...WRONG_ACCOUNT, "key.name: empty", "key.expiresAt: text, empty"],
+    },
+    "changed service account": {
+      path: "/api/service-accounts/{id}",
+      id: madeAccount,
+      body: async () => ({ ...account, disabled: true }),
+      stricter: WRONG_ACCOUNT,
+    },
+    "new key": {
+      path: "/api/service-accounts/{id}/keys",
+      id: madeAccount,
+      body: async () => ({ name: "CI", expiresAt: "2999-01-01" }),
+      stricter: ["name: empty", "expiresAt: text, empty"],
+    },
+    "linked identity": {
+      path: "/api/service-accounts/{id}/identities",
+      id: madeAccount,
+      body: async () => ({ name: "CI", expiresAt: "2999-01-01", subject: `n${++count}.access` }),
+      stricter: ["name: empty", "expiresAt: text, empty", "subject: empty"],
+    },
+    "revoked key": {
+      path: "/api/service-accounts/{id}/credentials/{credential}/revoke",
+      async id() {
+        const id = await madeAccount();
+        return `${id}/credentials/${String((await must(`/api/service-accounts/${id}/keys`, { name: "CI" })).id)}`;
+      },
+      body: async () => ({}),
+    },
+    "first admin": {
+      path: "/api/auth/register/options",
+      body: async () => (await h.db.batch([{ sql: "DELETE FROM passkeys" }]), { email: ADMIN, name: "Inger" }),
+      ...WRONG_EMAIL,
+    },
+    "a sign-in link's options": { path: "/api/auth/register/options", body: async () => ({ token: await linkToken() }) },
+    "a recovery link's options": {
+      path: "/api/auth/register/options",
+      async body() {
+        const params = [await sha256("lost"), ADMIN];
+        const sql = "INSERT OR REPLACE INTO recovery_links (hash, email, expires_at) VALUES (?, ?, '2999-01-01T00:00:00.000Z')";
+        await h.db.batch([{ sql, params }]);
+        return { recovery: "lost" };
+      },
+    },
+    "a new passkey": {
+      path: "/api/auth/register/verify",
+      once: true,
+      body: async () => (await registration()).body,
+      stricter: [
+        `credential.id: ${WRONG_ID}`,
+        "credential.response.clientDataJSON: text, empty",
+        "credential.response.attestationObject: text, empty",
+        "token: text, empty",
+      ],
+    },
+    "a recovered passkey": {
+      path: "/api/auth/register/verify",
+      once: true,
+      async body() {
+        const start = (await SENDS["a recovery link's options"]?.body()) as { recovery: string };
+        const { options } = (await must("/api/auth/register/options", start)) as { options: Options };
+        // A recovery ends the sessions of whoever it is for, and this one is for the admin who asks for everything here.
+        await h.db.batch([{ sql: "UPDATE recovery_links SET email = 'inger@example.com'" }]);
+        return { credential: shortened(await (await Authenticator.create()).register(options, ORIGIN)), ...start };
+      },
+      stricter: [
+        `credential.id: ${WRONG_ID}`,
+        "credential.response.clientDataJSON: text, empty",
+        "credential.response.attestationObject: text, empty",
+        "recovery: text, empty",
+      ],
+    },
+    "sign-in options": { path: "/api/auth/sign-in/options", body: async () => ({}) },
+    "sign in": {
+      path: "/api/auth/sign-in/verify",
+      once: true,
+      async body() {
+        const { device, body } = await registration();
+        await must("/api/auth/register/verify", body);
+        const { options } = (await must("/api/auth/sign-in/options", {})) as { options: Options };
+        return { credential: shortened(await device.signIn(options, { origin: ORIGIN })) };
+      },
+      stricter: ["clientDataJSON", "authenticatorData", "signature"].map((field) => `credential.response.${field}: text, empty`),
+    },
+    "sign-in link": { path: "/api/auth/links", body: async () => ({ email: "noor@example.com" }), ...WRONG_EMAIL },
+    "removed access": { path: "/api/auth/revoke", body: async () => ({ email: "noor@example.com" }), ...WRONG_EMAIL },
+    "sign out": { path: "/api/auth/sign-out", body: async () => ({}) },
   };
   const operationAt = (path: keyof typeof workspace.paths) =>
     (
@@ -333,29 +493,30 @@ describe("a body that is sent", () => {
     const fits = fitting(operationAt(sends.path).schema);
     const prepare = async () => {
       const id = (await sends.id?.()) ?? "";
-      return { path: sends.path.replace("{id}", id).replace("{project}", "bookshop"), body: await sends.body() };
+      return {
+        path: sends.path.replace("{id}", id).replace("/credentials/{credential}", "").replace("{project}", "bookshop"),
+        body: await sends.body(),
+      };
     };
     /** Whether the app finds nothing wrong with the body itself, whatever else it says. */
     const send = async (path: string, body: unknown) => {
       const answer = await h.ask(app, { method: "POST", path, headers, body: JSON.stringify(body) });
       expect(answer.status, answer.text).toBeLessThan(500);
-      return { stored: answer.status === 200, takes: answer.body.code !== "INVALID_REQUEST" && answer.body.code !== "REQUEST_TOO_LARGE" };
+      const refusing = ["INVALID_REQUEST", "REQUEST_TOO_LARGE", "PASSKEY_NOT_VERIFIED"];
+      return { stored: answer.status === 200, takes: !refusing.includes(String(answer.body.code)) };
     };
     const whole = ["after", "base"];
     let ready = await prepare();
     const names = broken(ready.body, whole).map(([name]) => name);
-    const [stricter, unread]: string[][] = [[], []];
+    const [stricter, looser]: [string[], string[]] = [[], []];
     for (const [i, name] of names.entries()) {
       const [, body] = broken(ready.body, whole)[i] ?? [];
       const { takes: taken, stored } = await send(ready.path, body);
-      if (!taken && fits(body)) stricter?.push(name);
-      if (taken && !fits(body)) unread?.push(name);
-      if (stored) ready = await prepare();
+      if (!taken && fits(body)) stricter.push(name);
+      if (taken && !fits(body)) looser.push(name);
+      if (stored || sends.once) ready = await prepare();
     }
-    expect({ stricter: listed(stricter ?? []), unread: listed(unread ?? []) }).toEqual({
-      stricter: sends.stricter ?? [],
-      unread: sends.unread ?? [],
-    });
+    expect({ stricter: listed(stricter), looser: listed(looser) }).toEqual({ stricter: sends.stricter ?? [], looser: [] });
     expect(fits(ready.body)).toBe(true);
     if (sends.path !== "/api/requests/{id}/approve") expect((await send(ready.path, ready.body)).stored).toBe(true);
   });
@@ -377,7 +538,7 @@ describe("a body that is sent", () => {
       expect(fitting(schema)(example), path).toBe(true);
       // The story of the examples isn't in this app, so it may refuse what they name, but never how they are written.
       const id = path.includes("{id}") ? await request() : "";
-      const to = path.replace("{id}", id).replace("{project}", "bookshop");
+      const to = path.replace("{id}", id).replace("{project}", "bookshop").replace("{credential}", "x");
       const answer = await h.ask(app, { method: "POST", path: to, headers, body: JSON.stringify(example) });
       expect(answer.body.code, `${path}: ${answer.text.slice(0, 200)}`).not.toBe("INVALID_REQUEST");
       expect(answer.status, path).toBeLessThan(500);

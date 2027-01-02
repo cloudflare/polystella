@@ -159,20 +159,22 @@ const ANYONE: Row[] = [
   { path: "/api/state", route: "other" },
   { path: "/glossaries/bookshop/default.json", route: "other" },
   // Without passkeys there are no sign-in routes.
-  { path: "/api/auth/status", route: "other" },
-  { path: "/api/auth/sign-out", route: "other" },
+  ...["status", "register/options", "register/verify", "sign-in/options", "sign-in/verify", "sign-out", "links", "revoke"].map(
+    (name): Row => ({ path: `/api/auth/${name}`, route: "other" }),
+  ),
 ];
+
+const EMAIL_NEEDED = invalid("email must be a string of at most 320 characters");
 
 /** With `identity: passkeys()`. A person here is signed in by a session cookie. */
 const PASSKEY: Row[] = [
   { path: "/api/auth/status", GET: ok("setup") },
-  { path: "/api/auth/register/options", POST: fail(400, "email must be a string of at most 320 characters") },
-  { path: "/api/auth/register/verify", POST: fail(400, "credential must be an object") },
+  { path: "/api/auth/register/options", POST: EMAIL_NEEDED },
+  { path: "/api/auth/register/verify", POST: invalid("credential must be an object") },
   { path: "/api/auth/sign-in/options", POST: { ...ok("options"), writes: ["+challenges", "-challenges"] } },
-  { path: "/api/auth/sign-in/verify", POST: fail(400, "credential must be an object") },
+  { path: "/api/auth/sign-in/verify", POST: invalid("credential must be an object") },
   { path: "/api/auth/nope", route: "other" },
 ];
-const EMAIL_NEEDED = invalid("email must be a string of at most 320 characters");
 const signedOutCookie: Cell = {
   says: "200 {ok} <cache-control: no-store; content-type: application/json; charset=utf-8; set-cookie: __Host-constellation-session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure>",
 };
@@ -711,7 +713,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         const { body, read } = endless();
         const sent = { method: "POST", path, headers: { ...headers[actor], ...json }, body };
         const answer = await h.ask(passkey ? passkeyApp : app, sent);
-        expect(answer.line).toBe(answerTo(block, { ...row, POST: passkey ? fail(413, largeBody) : TOO_LARGE }, "POST", actor));
+        expect(answer.line).toBe(answerTo(block, { ...row, POST: TOO_LARGE }, "POST", actor));
         expect(read.megabytes).toBeLessThan(20);
       });
 
@@ -771,8 +773,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
           const path = `/api/auth/${name}`;
           const sent = { method: "POST", path, headers: { ...cookies.admin, "content-type": "text/plain" }, body: "{}" };
           const signedIn = name === "links" || name === "revoke";
-          const expected = signedIn ? line(SEND_JSON, path, { writes: ["+people"] }) : line(SEND_JSON_UNCODED, path);
-          expect((await h.ask(passkeyApp, sent)).line).toBe(expected);
+          expect((await h.ask(passkeyApp, sent)).line).toBe(line(SEND_JSON, path, { writes: signedIn ? ["+people"] : [] }));
         },
       );
     });

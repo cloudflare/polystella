@@ -5,7 +5,7 @@
  */
 import type { ApprovalRequest, Change, Entity } from "../../changes.js";
 import { markOf } from "../../marks.js";
-import { type Project, sourceLocaleOf, sourceLocales } from "../../model.js";
+import { type AccountGrant, type Project, sourceLocaleOf, sourceLocales } from "../../model.js";
 import type { DraftList, FullDraft, OpenedRequest } from "../drafts.js";
 import type { DraftsPreview } from "../preview.js";
 import type { ConstellationOverview, EntriesAnswer } from "../handler.js";
@@ -123,6 +123,8 @@ const workspace: WorkspaceSummary = {
 
 const { version: _version, stored: _stored, ...ADDED_CHANGE } = ADDED;
 
+const BUILD_GRANTS: AccountGrant[] = [{ project: "bookshop", source: "*", locale: "*", permissions: ["glossary:read"] }];
+
 const overview: ConstellationOverview = {
   ...MARKS,
   me: { email: ADA, name: "Ada", grants: [{ project: "*", source: "*", locale: "*" }], admin: true },
@@ -159,7 +161,7 @@ const overview: ConstellationOverview = {
     {
       id: "website-build",
       name: "Website build",
-      grants: [{ project: "bookshop", source: "*", locale: "*", permissions: ["glossary:read"] }],
+      grants: BUILD_GRANTS,
       disabled: false,
     },
   ],
@@ -244,6 +246,10 @@ const draft: FullDraft = { draft: { ...ADDED_CHANGE, version: ADDED.version }, o
 const SEEN = DRAFTS.map(({ ref, version }) => ({ ref, version }));
 const ADDED_AGAIN: PlacedDraft = { ...ADDED, version: "3333333333333333", stored: 3 };
 
+/** Visibly made up, like every key, link and passkey here: none of them works anywhere. */
+const CHALLENGE = "a-made-up-challenge-";
+const PASSKEY = "a-made-up-passkey-id";
+
 /** What people send. */
 const sent = {
   import: { format: "my-csv", scope: PT, content: "gift card,cartão-presente" },
@@ -261,6 +267,63 @@ const sent = {
   return: { comment: "Use carrinho instead." },
   pin: { source: "default", release: 1 },
   keep: { flags: REVIEWS.map(({ ref, at }) => ({ ref, at })) },
+  person: { email: NOOR, name: "Noor", grants: [{ project: "bookshop", source: "*", locale: "pt-PT" }] },
+  modelSettings: { scope: SHARED_LAYER, settings: { allowed: ["example-model"] }, revision: 1 },
+  modelPrice: { model: "example-model", price: { inputPerMillion: 1, outputPerMillion: 2 } },
+  serviceAccount: { name: "Website build", grants: BUILD_GRANTS, key: { name: "CI" } },
+  changedServiceAccount: { name: "Website build", grants: BUILD_GRANTS, disabled: true },
+  key: { name: "CI, second key", expiresAt: "2099-12-01T09:00:00.000Z" },
+  identity: { name: "Deploys", subject: "a-made-up-client-id.access" },
+  startRegistration: { email: ADA, name: "Ada" },
+  register: {
+    credential: {
+      id: PASSKEY,
+      response: { clientDataJSON: "made-up-client-data-", attestationObject: "made-up-attestation-" },
+    },
+    name: "Ada",
+  },
+  signIn: {
+    credential: {
+      id: PASSKEY,
+      response: {
+        clientDataJSON: "made-up-client-data-",
+        authenticatorData: "made-up-passkey-data",
+        signature: "made-up-signature---",
+      },
+    },
+  },
+  signInLink: { email: NOOR },
+  removedAccess: { email: NOOR },
+};
+
+const madeKey = { id: "key-2", secret: "cst_a-made-up-key" };
+
+const settingsBreak = {
+  error:
+    "This change would break model settings elsewhere. Bookshop · Website · fr-FR uses other-model, which isn't allowed there any more.",
+  code: "MODEL_SETTINGS_BREAK",
+  breaks: [{ view: { ...FR, source: "default" }, problem: "not-allowed", models: ["other-model"], from: FR }],
+  requestId: "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+};
+
+const creationOptions = {
+  options: {
+    challenge: CHALLENGE,
+    rp: { name: "Constellation", id: "glossary.example.com" },
+    user: { id: "a-made-up-person-id-", name: ADA, displayName: "Ada" },
+    pubKeyCredParams: [
+      { type: "public-key", alg: -7 },
+      { type: "public-key", alg: -257 },
+    ],
+    timeout: 120000,
+    attestation: "none",
+    authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "preferred" },
+    excludeCredentials: [],
+  },
+};
+
+const requestOptions = {
+  options: { challenge: CHALLENGE, rpId: "glossary.example.com", timeout: 120000, userVerification: "preferred", allowCredentials: [] },
 };
 
 const savedDrafts: EntriesAnswer = { ...MARKS, drafts: DRAFTS, gone: [], sourcesWithEntries: {} };
@@ -331,5 +394,12 @@ export const EXAMPLES = {
     ],
   },
   preview,
+  settingsBreak,
+  pricesRead: { failed: [] },
+  madeKey,
+  madeServiceAccount: { id: "website-build", key: madeKey },
+  creationOptions,
+  requestOptions,
+  signInLink: { url: "https://glossary.example.com/#sign-in=a-made-up-link" },
   imported: { ...overview, imported: 1, conflicts: [], theirs: [] },
 };

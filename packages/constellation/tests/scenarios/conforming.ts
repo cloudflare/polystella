@@ -24,7 +24,7 @@ interface Document {
 
 const DOCUMENTS = [openapi, workspace] as unknown as Document[];
 /** Headers the document must list on an answer that has them. */
-const LISTED_HEADERS = ["x-request-id", "retry-after", "content-disposition"];
+const LISTED_HEADERS = ["x-request-id", "retry-after", "content-disposition", "set-cookie"];
 
 /** The schemas as the tests read them: an answer has no field and no code that they don't list. */
 export function closed(node: unknown): unknown {

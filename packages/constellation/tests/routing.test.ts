@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { json } from "../src/server/http.js";
-import { type Route, defineRoute } from "../src/server/operations/operation.js";
+import type { Route } from "../src/server/operations/operation.js";
 import type { RequestRecord } from "../src/server/request-log.js";
 import { routeRequests } from "../src/server/routing.js";
 
+const route = <const Path extends string>(definition: Route<Path>): Route => definition as Route;
 const handle = async () => json({});
 const person = { signIn: "person", handle } as const;
 const get = { ...person, method: "GET" } as const;
@@ -33,14 +34,14 @@ function sendTo(routes: Route[], answer?: (request: Request) => Promise<Response
 
 describe("finding a request's route", () => {
   const send = sendTo([
-    defineRoute({ ...post, path: "/drafts/discard", params: {} }),
-    defineRoute({ ...get, path: "/drafts/{ref}", params: { ref: /[a-z]+:.+/g } }),
-    defineRoute({ ...get, path: "/drafts", params: {} }),
-    defineRoute({ ...post, path: "/drafts", params: {} }),
-    defineRoute({ ...get, path: "/any/{name}", params: { name: /.*/ } }),
-    defineRoute({ ...get, path: "/any/{name}/preview", params: { name: /^.+$/ } }),
-    defineRoute({ ...get, path: "/one/{of}", params: { of: /a|b/ } }),
-    defineRoute({ ...get, path: "/file.json", params: {} }),
+    route({ ...post, path: "/drafts/discard", params: {} }),
+    route({ ...get, path: "/drafts/{ref}", params: { ref: /[a-z]+:.+/g } }),
+    route({ ...get, path: "/drafts", params: {} }),
+    route({ ...post, path: "/drafts", params: {} }),
+    route({ ...get, path: "/any/{name}", params: { name: /.*/ } }),
+    route({ ...get, path: "/any/{name}/preview", params: { name: /^.+$/ } }),
+    route({ ...get, path: "/one/{of}", params: { of: /a|b/ } }),
+    route({ ...get, path: "/file.json", params: {} }),
   ]);
   const NOT_FOUND = { status: 404, body: { error: "Not found" }, allow: null, logged: { route: "other" } };
 
@@ -114,7 +115,7 @@ describe("what a route throws", () => {
       /^Error: it broke/,
     ],
   ])("%s is a 500 that says nothing", async (_what, thrown, logged) => {
-    const send = sendTo([defineRoute({ ...get, path: "/x", params: {} })], () => Promise.reject(thrown));
+    const send = sendTo([route({ ...get, path: "/x", params: {} })], () => Promise.reject(thrown));
     const answer = await send("/x");
     expect(answer).toMatchObject({ status: 500, body: { error: "Something went wrong" } });
     expect(answer.logged?.error).toMatch(logged);

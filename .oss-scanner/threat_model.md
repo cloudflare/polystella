@@ -502,11 +502,12 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   shared code parses the body after sign-in and before the handler, and a
   definition can't leave the check out by accident. The Node host may have
   received the body before that.
-- **Sign-in per operation:** a route defined in `src/server/operations/` names
-  who may call it (a person, a service account or anyone), checked before its
-  handler runs. No sign-in depends on a path pattern. One without that rule
-  doesn't compile, and answers nobody. Its `audience` only picks the API
-  document that lists it.
+- **Sign-in per operation:** every route is defined in `src/server/operations/`
+  and names who may call it (a person, a service account or anyone), checked
+  before its handler runs. Admin rights are checked in the handler. Without
+  `passkeys()` the routes under `/api/auth/` don't exist and answer 404. No
+  sign-in depends on a path pattern. One without that rule doesn't compile, and
+  answers nobody. Its `audience` only picks the API document that lists it.
   ([tests](../packages/constellation/tests/operations.test.ts))
 - **Open checks:** `GET /health` answers without touching storage. `GET
   /ready` reads the database and the snapshot store on every call, asks
@@ -581,8 +582,17 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   (ES256 or RS256), and its counter must move forward. A new passkey's ID
   must match its authenticator data.
 - **Challenges** expire after 5 minutes and work once, for the purpose they
-  were started for: setup, a sign-in link or sign-in. Open challenges are
-  capped per purpose.
+  were started for: setup, a sign-in link, a recovery link or sign-in. Open
+  challenges are capped per purpose. One is used up once the answer names it
+  and comes from the right address, also when a later check refuses.
+- **Refusals before sign-in** have a code that says no more than their status
+  and words: two with the same words have the same code. A passkey that isn't
+  registered and one whose signature is wrong answer differently, in code as in
+  words, but only to whoever knows the passkey's random ID. A failure of the
+  database has no code, no cookie and no detail. No link, challenge, session,
+  key or signature reaches the log, an error, an activity entry or an API
+  document.
+  ([tests](../packages/constellation/tests/scenarios/sign-in.ts))
 - **First setup** is open only while nobody has a passkey, and only for an
   email in `admins`. The email is not verified (assumption 3). Two setups or
   one link used twice can't both succeed.
@@ -625,6 +635,7 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
 [passkeys](../packages/constellation/tests/passkeys.test.ts),
+[sign-in refusals](../packages/constellation/tests/scenarios/sign-in.ts),
 [request log](../packages/constellation/tests/request-log.test.ts),
 [size of the database](../packages/constellation/tests/database-size.test.ts),
 [Node handler](../packages/constellation/tests/node-http.test.ts),

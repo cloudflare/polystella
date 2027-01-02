@@ -284,6 +284,7 @@ describe("route definitions", () => {
         ...operation,
         timed: undefined,
         assertOffered: undefined,
+        needsPasskeys: undefined,
         ...{ method: "POST", signIn, body: { schema: z.object({}) } },
         ...definition,
         handle: async ({ body }: { body: unknown }) => (handed.push(body), Response.json({}, { status: 299 })),
@@ -340,33 +341,28 @@ describe("route definitions", () => {
       expect([(await send("translate", "account", "{}")).status, handed]).toEqual([500, []]);
     });
 
-    it.each(["none", "person", "serviceAccount"] as const)(
-      "hold it to their own limit, with a code when they ask or someone is signed in: %s",
-      async (signIn) => {
-        const limited = { schema: z.object({}), maxBytes: () => 10 };
-        for (const tooHigh of [MAX_BODY_BYTES * 2, Number.NaN]) {
-          const { send, handed } = await posts(signIn, { body: { ...limited, maxBytes: () => tooHigh } });
-          expect((await send("translate", LET_IN[signIn], "{}".padEnd(MAX_BODY_BYTES + 1))).status).toBe(413);
-          expect(handed).toEqual([]);
-        }
-        const large = `{"a":"${"x".repeat(10)}"}`;
-        const plain = await posts(signIn, { body: limited });
-        const coded = await posts(signIn, { body: { ...limited, coded: true } });
-        const said = async ({ send }: typeof plain, body: string) => {
-          const answer = await send("translate", LET_IN[signIn], body);
-          return [answer.status, answer.body.code];
-        };
-        const codes = [
-          [413, "REQUEST_TOO_LARGE"],
-          [400, "INVALID_REQUEST"],
-        ];
-        expect([await said(plain, large), await said(plain, "{")]).toEqual(
-          signIn === "none" ? codes.map(([status]) => [status, undefined]) : codes,
-        );
-        expect([await said(coded, large), await said(coded, "{")]).toEqual(codes);
-        expect([...plain.handed, ...coded.handed]).toEqual([]);
-      },
-    );
+    it.each(["none", "person", "serviceAccount"] as const)("hold it to their own limit, with a code: %s", async (signIn) => {
+      const limited = { schema: z.object({}), maxBytes: () => 10 };
+      for (const tooHigh of [MAX_BODY_BYTES * 2, Number.NaN]) {
+        const { send, handed } = await posts(signIn, { body: { ...limited, maxBytes: () => tooHigh } });
+        expect((await send("translate", LET_IN[signIn], "{}".padEnd(MAX_BODY_BYTES + 1))).status).toBe(413);
+        expect(handed).toEqual([]);
+      }
+      const large = `{"a":"${"x".repeat(10)}"}`;
+      const plain = await posts(signIn, { body: limited });
+      const coded = await posts(signIn, { body: { ...limited, coded: true } });
+      const said = async ({ send }: typeof plain, body: string) => {
+        const answer = await send("translate", LET_IN[signIn], body);
+        return [answer.status, answer.body.code];
+      };
+      const codes = [
+        [413, "REQUEST_TOO_LARGE"],
+        [400, "INVALID_REQUEST"],
+      ];
+      expect([await said(plain, large), await said(plain, "{")]).toEqual(codes);
+      expect([await said(coded, large), await said(coded, "{")]).toEqual(codes);
+      expect([...plain.handed, ...coded.handed]).toEqual([]);
+    });
 
     it("are refused after sign-in and before the body is read where the installation doesn't offer them", async () => {
       const refuse = () => Promise.reject(new Error("not here"));
@@ -409,6 +405,23 @@ describe("what operations say they answer", () => {
       "approveRequest: POST /api/requests/{id}/approve",
       "returnRequest: POST /api/requests/{id}/return",
       "withdrawRequest: POST /api/requests/{id}/withdraw",
+      "saveModelSettings: POST /api/model-settings",
+      "saveModelPrice: POST /api/model-prices",
+      "refreshModelPrices: POST /api/model-prices/refresh",
+      "savePerson: POST /api/people",
+      "createServiceAccount: POST /api/service-accounts",
+      "updateServiceAccount: POST /api/service-accounts/{id}",
+      "addServiceAccountKey: POST /api/service-accounts/{id}/keys",
+      "linkMachineIdentity: POST /api/service-accounts/{id}/identities",
+      "revokeCredential: POST /api/service-accounts/{id}/credentials/{credential}/revoke",
+      "getSignInStatus: GET /api/auth/status",
+      "startRegistration: POST /api/auth/register/options",
+      "register: POST /api/auth/register/verify",
+      "startSignIn: POST /api/auth/sign-in/options",
+      "signIn: POST /api/auth/sign-in/verify",
+      "signOut: POST /api/auth/sign-out",
+      "makeSignInLink: POST /api/auth/links",
+      "removeAccess: POST /api/auth/revoke",
     ]);
     // Whether the two requests join the public document is still to be decided. One that does leaves this list.
     expect(defined("undocumented")).toEqual([
@@ -416,6 +429,16 @@ describe("what operations say they answer", () => {
       "withdrawServiceAccountRequest: POST /api/v1/requests/{id}/withdraw",
       "getOpenApiDocument: GET /api/v1/openapi.json",
     ]);
+  });
+
+  it("covers every route an app can have, and only those that need passkeys go without them", async () => {
+    const named = (routes: readonly Route[]) => routes.map(({ method, path }) => `${method} ${path}`);
+    expect(named(await routesOf())).toEqual(named(OPERATIONS));
+    const withoutPasskeys = named(await routesOf({ identity: async () => null }));
+    expect(named(OPERATIONS).filter((name) => !withoutPasskeys.includes(name))).toEqual(
+      named(OPERATIONS).filter((name) => name.includes(" /api/auth/")),
+    );
+    for (const { id, needsPasskeys, answers } of OPERATIONS) expect(404 in answers || !needsPasskeys, id).toBe(true);
   });
 
   it("is documented for the operations asked for and no others, with only the schemas they use", () => {

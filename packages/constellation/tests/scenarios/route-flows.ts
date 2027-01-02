@@ -257,7 +257,10 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
 
       const pin = "/api/projects/bookshop/pin";
       await publishNow(dnt("p1", "Pulley"));
-      await step(overview("+events", "+source_delivery"), "/api/projects/{project}/pin", pin, { source: "default", release: 1 });
+      await step(overview("+events", "+publishes", "+source_delivery"), "/api/projects/{project}/pin", pin, {
+        source: "default",
+        release: 1,
+      });
       // The pin is what a download gets, though a later release exists.
       expect(await h.must(app, "/api/v1/glossaries/bookshop/default", undefined, machine())).toMatchObject({ release: 1 });
       await step(fail(400, "Bookshop · Default has no release 99", "INVALID_REQUEST"), "/api/projects/{project}/pin", pin, {
@@ -681,7 +684,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
 
       expect(await step(ok("setup"), route("status"), route("status"), undefined, anyone)).toEqual({ setup: true });
       await step(
-        fail(403, "Use the email of one of the admins set on the server"),
+        fail(403, "Use the email of one of the admins set on the server", "ADMIN_EMAIL_NEEDED"),
         route("register/options"),
         route("register/options"),
         { email: NOBODY },
@@ -704,7 +707,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         anyone,
       );
       await step(
-        fail(409, "Constellation is already set up. Sign in instead."),
+        fail(409, "Constellation is already set up. Sign in instead.", "ALREADY_SET_UP"),
         route("register/options"),
         route("register/options"),
         { email: ADMIN },

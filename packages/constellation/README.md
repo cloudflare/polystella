@@ -849,7 +849,7 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/model-prices/refresh`                                  | Read the price sources now; answers `{ failed }`, the sources that couldn't be read. Same grant; 429 with `retry-after` within a minute of the last read.                                                                                                                                                                                                                                                                                                                                                        |
 | `GET /api/export`, `POST /api/import`                             | Run a format. An import leaves out entries that someone else has a different draft of.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-A refusal says why in `code`, which stays the same when the words in `error` change. A refusal with a code stored nothing of this save. A `500` has no code and doesn't promise that: the save can have gone through before its answer failed, so load what it changes before you send it again. The codes of a read:
+A refusal says why in `code`, which stays the same when the words in `error` change. A refusal with a code means that no save was applied. A `500` has no code and doesn't promise that: the save can have gone through before its answer failed, so load what it changes before you send it again. The codes of a read:
 
 | `code`                                                                      | Status | Means                                                                                           |
 | :-------------------------------------------------------------------------- | :----- | :---------------------------------------------------------------------------------------------- |
@@ -861,7 +861,7 @@ A refusal says why in `code`, which stays the same when the words in `error` cha
 | `ENTRY_NOT_FOUND`, `RULE_NOT_FOUND`, `DRAFT_NOT_FOUND`, `REQUEST_NOT_FOUND` | 404    | There is no such entry, rule, draft or request.                                                 |
 | `PUBLISHING_NOW`                                                            | 503    | People kept publishing while this was read. Send it again after `Retry-After` seconds.          |
 
-Saves have these and more. For every code of reading, drafting, publishing and approving, [`workspace-openapi.json`](./workspace-openapi.json) says with which status each request gives it, what it means and what helps. Signing in and creating a passkey have none.
+Saves have these and more. For every code of every request in this table and the next, [`workspace-openapi.json`](./workspace-openapi.json) says with which status each request gives it, what it means and what helps.
 
 There can be new codes later, so treat one you don't know by its status. An unknown path answers 404, also when a name in it can't exist, and a known one with another method 405, both without a code.
 
@@ -881,6 +881,8 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 | `POST /api/auth/sign-out`                             | End the session.                                                                                                                                 |
 | `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                                                                       |
 | `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                                                                                |
+
+Their refusals have codes too, but for `register/verify` and `sign-in/verify` a code promises something else: this request established no new session. Its challenge can be used up, and a passkey can already be stored, so start again with new `options`. After a `500` without a code, try to sign in first. A refused or failed `sign-out` doesn't say whether the session still works.
 
 #### One glossary at a time
 

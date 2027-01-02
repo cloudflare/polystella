@@ -2,6 +2,7 @@ import * as z from "zod";
 import type { Credential, Person, ServiceAccount } from "../../model.js";
 import { openCodes } from "../../translation/codes.js";
 import type { TranslationLimits } from "../../translation/limits.js";
+import type { PasskeyAuth } from "../passkeys.js";
 import type { SnapshotStore } from "../ports.js";
 import { REFUSALS, type RefusalCode } from "../refusals.js";
 import type { RequestContext } from "../request-log.js";
@@ -55,6 +56,22 @@ export interface Services {
   pinRelease(me: Person, project: string, body: Record<string, unknown>): Promise<Response>;
   askApproval(me: Person, body: Record<string, unknown>): Promise<Response>;
   settleRequest(me: Person, id: string, action: Settlement, body: Record<string, unknown>): Promise<Response>;
+  // What admins and publishers set. Each checks the fields of the body it gets, and what `me` may do. All but three answer what
+  // `GET /api/overview` answers `me`.
+  savePerson(me: Person, body: Record<string, unknown>): Promise<Response>;
+  saveModelSettings(me: Person, body: Record<string, unknown>): Promise<Response>;
+  saveModelPrice(me: Person, body: Record<string, unknown>): Promise<Response>;
+  /** Answers only the sources that couldn't be read. */
+  refreshModelPrices(me: Person): Promise<Response>;
+  /** Answers the new account's id, and its first key. */
+  createServiceAccount(me: Person, body: Record<string, unknown>): Promise<Response>;
+  updateServiceAccount(me: Person, id: string, body: Record<string, unknown>): Promise<Response>;
+  /** Answers only the key, the one time it is shown. */
+  addServiceAccountKey(me: Person, id: string, body: Record<string, unknown>): Promise<Response>;
+  linkMachineIdentity(me: Person, id: string, body: Record<string, unknown>): Promise<Response>;
+  revokeCredential(me: Person, id: string, credential: string): Promise<Response>;
+  /** Constellation's own sign-in, for operations with `needsPasskeys`. Throws in an app without it, which serves none of them. */
+  passkeyAuth(): PasskeyAuth;
 }
 
 /** The names between braces in a path. Each is a whole part of it, from one slash to the next. */
@@ -134,6 +151,11 @@ export const ANSWER_HEADERS = {
     description: "Seconds to wait before sending the same request again. Absent when waiting doesn't help.",
     schema: { type: "integer" },
   },
+  "Set-Cookie": {
+    required: true,
+    description: "The session cookie, or an empty one that removes it. It is HttpOnly, and Secure except on http://localhost.",
+    schema: { type: "string" },
+  },
   "Content-Disposition": { required: true, description: "Says to save the file, and under which name.", schema: { type: "string" } },
 };
 
@@ -165,14 +187,13 @@ export type Operation<Path extends string = string> = Route<Path> &
     query?: Record<string, { description: string; required?: boolean; schema?: z.ZodType }>;
     /** Which API document lists it, "undocumented" for none yet. It grants and refuses nothing: `signIn` and the handler do. */
     audience: "public" | "workspace" | "undocumented";
+    /** Only an app with `passkeys()` has this route. In any other, its address doesn't exist. */
+    needsPasskeys?: true;
     /** By status. */
     answers: Record<number, Answer>;
   };
 
-/** Checks a route's types: a missing sign-in rule, or a name in `path` without its `params`, doesn't compile. */
-export const defineRoute = <const Path extends string>(route: Route<Path>): Route => route as Route;
-
-/** `defineRoute` for an operation. */
+/** Checks an operation's types: a missing sign-in rule, or a name in `path` without its `params`, doesn't compile. */
 export const defineOperation = <const Path extends string>(operation: Operation<Path>): Operation => operation as Operation;
 
 export const requestId = z.string().describe("The same as the X-Request-Id header.");
@@ -191,6 +212,9 @@ export const refusalSchema = (codes: readonly RefusalCode[]) => {
 /** A code an operation refuses with, and its status where that isn't the usual one. */
 export type Refused = RefusalCode | readonly [status: number, code: RefusalCode];
 
+/** The codes that come with a Retry-After. */
+const WAITS: RefusalCode[] = ["PRICES_REFRESH_TOO_SOON", "PUBLISHING_NOW"];
+
 /** The answers of an operation that refuses with `codes`, by status. */
 export function refusals(...codes: Refused[]): Record<number, Answer> {
   const withStatus = codes.map((code) => (typeof code === "string" ? ([REFUSALS[code][0], code] as const) : code));
@@ -203,7 +227,7 @@ export function refusals(...codes: Refused[]): Record<number, Answer> {
         {
           description: codes.map((code) => REFUSALS[code][1]).join(" Or: "),
           schema: refusalSchema(codes),
-          ...(status === REFUSALS.PUBLISHING_NOW[0] ? { headers: ["Retry-After"] } : {}),
+          ...(codes.some((code) => WAITS.includes(code)) ? { headers: ["Retry-After"] } : {}),
         },
       ];
     }),

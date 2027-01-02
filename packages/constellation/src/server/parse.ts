@@ -346,7 +346,10 @@ export function parseEntity(value: unknown): Entity {
           scope: markerScope,
           list,
           key: list === "rules" ? id(v.key, "marker.key") : nonEmpty(v.key, "marker.key", 500),
-          ignoreCase: list === "rules" ? undefined : optionalBoolean(v.ignoreCase, "marker.ignoreCase"),
+          ignoreCase:
+            list === "rules" && v.ignoreCase !== undefined
+              ? fail("A marker for a rule can't have marker.ignoreCase")
+              : optionalBoolean(v.ignoreCase, "marker.ignoreCase"),
           state: v.state === "on" ? "on" : v.state === "off" ? "off" : fail("marker.state must be on or off"),
         },
       };

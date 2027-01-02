@@ -507,7 +507,7 @@ export const lostToPublish = (error: string): boolean => /UNIQUE constraint fail
 
 /** Fails the write, as `lostToPublish` tells, when a publish landed after `number` was read, so checks made against what was published still hold. */
 export const noPublishSince = (number: number): SqlStatement => ({
-  sql: "INSERT INTO publishes (number) SELECT MAX(number) FROM publishes HAVING MAX(number) > ?",
+  sql: "INSERT INTO publishes (number) SELECT number FROM publishes WHERE number > ? LIMIT 1",
   params: [number],
 });
 

@@ -76,7 +76,6 @@ import { findRequest } from "./drafts.js";
 import { MAX_BODY_BYTES, json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
-  ID,
   accountGrant,
   credentialFields,
   id,
@@ -91,7 +90,7 @@ import {
   string,
 } from "./parse.js";
 import { openapiDocument } from "./openapi.js";
-import { type PasskeySignIn, authRoutes, sessionIdentity } from "./passkeys.js";
+import { type PasskeySignIn, passkeyAuth, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { OPERATIONS } from "./operations/index.js";
 import {
@@ -101,7 +100,6 @@ import {
   type Route,
   type Services,
   type Settlement,
-  defineRoute,
 } from "./operations/operation.js";
 import { atOnePublish, marksOf, missingLayer, overviewEntries, sourcesWithEntries, workspaceSummary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
@@ -528,6 +526,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
   }
 
+  /** `person` as the app treats them: an admin publishes everywhere, whatever is stored. */
+  const withRights = (person: Person): Person => (isAdmin(person.email) ? { ...person, grants: [EVERYWHERE] } : person);
+
   async function signedIn(request: Request, context: RequestContext): Promise<Person> {
     const user = await identity(request);
     // A machine acts only as its service account, on the machine paths. A person named like a service account could
@@ -550,7 +551,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         ]),
       );
     }
-    return admins.has(email) ? { ...person, grants: [EVERYWHERE] } : person;
+    return withRights(person);
   }
 
   async function nameOf(by: string): Promise<string> {
@@ -1121,7 +1122,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
   async function movePinsOf(me: Person, body: Record<string, unknown>): Promise<Set<string>> {
     const retired = await loadRetiredSources(db);
-    const items: unknown[] = Array.isArray(body.movePins) ? body.movePins : [];
+    if (body.movePins !== undefined && !Array.isArray(body.movePins)) throw new HttpError(400, "movePins must be a list");
+    const items: unknown[] = body.movePins ?? [];
     const sources = items.map((item, i) => {
       const pin = object(item, `movePins[${i}]`);
       return { project: id(pin.project, `movePins[${i}].project`), source: id(pin.source, `movePins[${i}].source`) };
@@ -1139,7 +1141,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     await publish.catch(async (error: unknown) => {
       if (!(error instanceof HttpError) || error.status !== 409 || error instanceof Raced || error instanceof PublishedSince) throw error;
       await inputs().catch((gone: unknown) => {
-        throw gone instanceof HttpError && gone.code ? new HttpError(error.status, error.message, gone.code) : error;
+        throw gone instanceof HttpError && gone.code ? new HttpError(error.status, gone.message, gone.code) : error;
       });
       throw error;
     });
@@ -1386,11 +1388,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Extra> {
+    // Read first, so a publish landing before the write, one that deletes the project say, makes it fail.
+    const sequence = await lastPublish(db);
+    // The project before the deleted ids, so one that is deleted in between is refused as it is afterwards.
+    const config = await loadProject(db, project);
     const retired = await loadRetiredSources(db);
     const source = id(body.source, "source");
     if (!canPin(me, { project, source }, retired))
       throw refusal("PIN_NOT_ALLOWED", `You can't change how ${pinKey({ project, source })} is delivered`);
-    const config = await loadProject(db, project);
     if (!config) throw refusal("PROJECT_NOT_FOUND", `No project called ${project}`);
     if (!config.sources.some((x) => x.id === source)) throw refusal("SOURCE_NOT_FOUND", `${config.name} has no source ${source}`);
     const label = sourceLabel(config, source);
@@ -1408,11 +1413,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         "delivery",
         pin === null ? `${me.name} moved ${label} to the latest release` : `${me.name} pinned ${label} to release ${pin}`,
       ),
+      noPublishSince(sequence),
     ]);
     return NOTHING_ELSE;
   }
 
-  async function peopleRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
+  async function savePersonRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     if (!admins.has(me.email)) throw refusal("ADMINS_ONLY", "Only admins can manage people");
     if (!Array.isArray(body.grants)) throw new HttpError(400, "grants must be a list");
     const grants: unknown[] = body.grants;
@@ -1423,7 +1429,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");
     await commit([savePerson(person), event(me, "people", `${me.name} updated ${person.name}'s publish rights`)]);
-    return NOTHING_ELSE;
+    // Read again, as admins can save themselves.
+    return json(await afterSaving(async () => overview(withRights((await loadPerson(db, me.email)) ?? me))));
   }
 
   /** Sets or resets one layer's model settings. They apply at once: no draft, no approval and no release. */
@@ -1783,6 +1790,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return answer instanceof Response ? answer : json({ ...(await afterSaving(() => overview(me))), ...answer });
   }
 
+  const auth = passkeys ? passkeyAuth({ db, config: passkeys, admins, event, written, commit }) : null;
+
   const services: Services = {
     db,
     snapshots,
@@ -1811,88 +1820,25 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       }),
     preview: previewRoute,
     publish: (me, body) => written(me, () => publishRoute(me, body)),
-    pinRelease: (me, project, body) => written(me, () => pinRoute(me, project, body)),
+    pinRelease: (me, project, body) => written(me, () => retryRaced(() => pinRoute(me, project, body))),
     askApproval: (me, body) => written(me, () => requestRoute(me, body)),
     settleRequest: (me, id, action, body) => written(me, () => settleRoute(me, id, action, body)),
+    savePerson: savePersonRoute,
+    saveModelSettings: (me, body) => written(me, () => modelSettingsRoute(me, body)),
+    saveModelPrice: (me, body) => written(me, () => modelPriceRoute(me, body)),
+    refreshModelPrices: refetchPricesRoute,
+    createServiceAccount: createAccountRoute,
+    updateServiceAccount: (me, id, body) => written(me, () => updateAccountRoute(me, id, body)),
+    addServiceAccountKey: addKeyRoute,
+    linkMachineIdentity: (me, id, body) => written(me, () => linkIdentityRoute(me, id, body)),
+    revokeCredential: (me, id, credential) => written(me, () => revokeRoute(me, id, credential)),
+    passkeyAuth() {
+      if (!auth) throw new Error("This installation has no passkeys");
+      return auth;
+    },
   };
 
-  /** Every route: the operations, then those whose code is still here. */
-  const routes: readonly Route[] = [
-    ...OPERATIONS,
-    defineRoute({
-      method: "POST",
-      path: "/api/people",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => peopleRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/model-settings",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => modelSettingsRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/model-prices",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => modelPriceRoute(asked.me, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/model-prices/refresh",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: ({ me }) => refetchPricesRoute(me),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/service-accounts",
-      params: {},
-      signIn: "person",
-      body: {},
-      handle: ({ me, body }) => createAccountRoute(me, body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/service-accounts/{id}",
-      params: { id: ID },
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => updateAccountRoute(asked.me, asked.params.id, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/service-accounts/{id}/keys",
-      params: { id: ID },
-      signIn: "person",
-      body: {},
-      handle: ({ me, params, body }) => addKeyRoute(me, params.id, body),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/service-accounts/{id}/identities",
-      params: { id: ID },
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => linkIdentityRoute(asked.me, asked.params.id, asked.body)),
-    }),
-    defineRoute({
-      method: "POST",
-      path: "/api/service-accounts/{id}/credentials/{credential}/revoke",
-      params: { id: ID, credential: ID },
-      signIn: "person",
-      body: {},
-      handle: (asked) => written(asked.me, () => revokeRoute(asked.me, asked.params.id, asked.params.credential)),
-    }),
-    ...(passkeys ? authRoutes({ db, config: passkeys, admins, event, written, commit }) : []),
-  ];
+  const routes: readonly Route[] = OPERATIONS.filter(({ needsPasskeys }) => auth || !needsPasskeys);
 
   /** The `body` a route's handler gets. Call it only once the caller has signed in as the route asks. */
   async function bodyOf(route: Route, request: Request, wait: Wait = (step) => step()): Promise<Record<string, unknown>> {
@@ -1957,9 +1903,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return await route.handle({ ...arrived, me, body: await bodyOf(route, request) }, services);
     } catch (error) {
       if (error instanceof TranslationRequestError) return refused(error, context);
-      // The checks of the body and in parse.ts give no code, as they also serve sign-in, which has none, and translations.
+      // The checks of the body and in parse.ts give no code, as they also serve translations, which have their own.
       const asksPublishers = route.signIn === "serviceAccount" && route.method === "POST" && route.body !== "none" && !route.body.coded;
-      if (error instanceof HttpError && error.code === undefined && (me || asksPublishers)) {
+      if (error instanceof HttpError && error.code === undefined && (me || route.signIn === "none" || asksPublishers)) {
         const code = PLAIN_REFUSALS[error.status];
         if (code) throw refusal(code, error.message);
       }

@@ -29,6 +29,11 @@ interface Save {
   fields?: string;
 }
 
+/** Codes only signing in answers, each with its case in sign-in.ts. */
+export const SIGN_IN_ONLY = [
+  ...(["LINK_GONE", "CHALLENGE_GONE", "PASSKEY_NOT_VERIFIED", "PASSKEY_NOT_REGISTERED", "ADMIN_EMAIL_NEEDED", "ALREADY_SET_UP"] as const),
+  ...(["PASSKEY_ALREADY_REGISTERED", "TOO_MANY_SIGN_INS"] as const),
+] satisfies RefusalCode[];
 /** Codes no save answers: the reads' own. */
 const READS_ONLY: RefusalCode[] = ["NOTHING_TO_EXPORT", "RULE_NOT_FOUND", "DRAFT_NOT_FOUND", "PUBLISHING_NOW"];
 
@@ -43,6 +48,8 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
     let project: { kind: string; value: Body & { sources: Body[]; locales: string[] } };
     /** Runs right before a write reaches the database, and again for every write until it is taken away. */
     let beforeWrite: ((statements: Statements) => Promise<unknown>) | undefined;
+    /** Runs right after a write is stored, before the app hears of it. */
+    let afterWrite: (() => Promise<unknown>) | undefined;
     /** Runs before every read. */
     let beforeRead: ((sql: string) => Promise<unknown>) | undefined;
     let count = 0;
@@ -95,7 +102,10 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         },
         async batch(statements) {
           await beforeWrite?.(statements);
-          return h.db.batch(statements);
+          const done = await h.db.batch(statements);
+          // A visit is no save.
+          if (!statements.every(({ sql }) => sql.includes("INTO people"))) await afterWrite?.();
+          return done;
         },
       });
       const options: Partial<ConstellationOptions> = {
@@ -142,6 +152,7 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
 
     afterEach(() => {
       beforeWrite = undefined;
+      afterWrite = undefined;
       beforeRead = undefined;
     });
 
@@ -277,7 +288,7 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         const own = await measured(() => post(path, body, path === "/api/auth/sign-out" ? {} : headersFor(path)));
         if (path === "/api/auth/register/options") {
           // Set up already, so this one only ever refuses here. route-flows.ts has its answer.
-          expect([own.status, own.body.code]).toEqual([409, undefined]);
+          expect([own.status, own.body.code]).toEqual([409, "ALREADY_SET_UP"]);
         } else {
           expect(own.status, own.text.slice(0, 300)).toBe(200);
           expect(Object.keys(own.body).sort().join()).toBe(fields);
@@ -354,6 +365,16 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         await refused([400, "INVALID_REQUEST"], "/api/auth/links", {}, session());
         await refused([400, "INVALID_REQUEST"], "/api/projects/bookshop/pin", { source: "default", release: 99 });
         await refused([400, "INVALID_REQUEST"], "/api/publish", {}, person(), (sent) => ({ ...sent, body: "{" }));
+        // What isn't a list of pins is refused, never taken for none.
+        const publish = await publishing(await drafted([dnt(fresh())]));
+        const approve = `/api/requests/${await requested([dnt(fresh())])}/approve`;
+        for (const movePins of [null, {}, "bookshop", 1])
+          for (const [path, body] of [["/api/publish", publish] as const, [approve, {}] as const]) {
+            const answer = await refused([400, "INVALID_REQUEST"], path, { ...body, movePins });
+            expect(answer.body.error).toBe("movePins must be a list");
+          }
+        const rules = { ...marker("m1"), value: { ...marker("m1").value, list: "rules", key: "tone", ignoreCase: true } };
+        await refused([400, "INVALID_REQUEST"], "/api/drafts", item(rules));
         await refused([400, "INVALID_REQUEST"], "/api/v1/requests", {}, machine());
       },
       async PROJECT_NOT_FOUND() {
@@ -477,7 +498,9 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         for (const table of ["publishes", "entities", "releases"]) {
           const path = `/api/requests/${await requested([dnt(fresh())])}/approve`;
           onceReading(table, () => must(path, {}));
-          await refused([409, "REQUEST_CLOSED"], path, {});
+          const lost = await refused([409, "REQUEST_CLOSED"], path, {});
+          // The sentence is the code's own, not the one of the conflict that was found first.
+          expect(lost.body.error, table).toBe("This request is already closed");
         }
         const { id: own } = await must("/api/v1/requests", item(dnt("x", fresh(), LAYER)), machine());
         await must(`/api/v1/requests/${String(own)}/withdraw`, {}, machine());
@@ -525,7 +548,8 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         // Someone publishes the same drafts while this publish is checked: there is nothing left to edit.
         const both = await publishing(await drafted([dnt(fresh())]));
         onceReading("entities", () => must("/api/publish", both));
-        await refused([409, "DRAFTS_CHANGED"], "/api/publish", both);
+        const lost = await refused([409, "DRAFTS_CHANGED"], "/api/publish", both);
+        expect(lost.body.error).toContain("some of these drafts changed or are gone");
         // And before the pins someone may not move.
         const body = { drafts, fingerprint: await anyFingerprint(), movePins: [{ project: "bookshop", source: "default" }] };
         await refused([409, "DRAFTS_CHANGED"], "/api/publish", body, person(NOBODY));
@@ -584,6 +608,7 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         await whileOthersPublish("/api/drafts", item(dnt("x")));
         await whileOthersPublish("/api/import", { format: "terms", scope: LAYER, content: fresh() });
         await whileOthersPublish("/api/requests", { drafts: await drafted([dnt("x")]) });
+        await whileOthersPublish("/api/projects/bookshop/pin", { source: "default", release: 1 });
         await whileOthersPublish("/api/v1/requests", item(dnt("x", fresh(), LAYER)), machine());
         await whileOthersPublish("/api/model-settings", { scope: { ...LAYER, locale: "fr-FR" }, settings: { chain: ["alpha"] } });
         expect((await must("/api/overview")).drafts).toEqual([]);
@@ -695,7 +720,7 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
       });
 
       it("every code there is for them", () => {
-        expect([...Object.keys(CASES), ...READS_ONLY].sort()).toEqual(Object.keys(REFUSALS).sort());
+        expect([...Object.keys(CASES), ...READS_ONLY, ...SIGN_IN_ONLY].sort()).toEqual(Object.keys(REFUSALS).sort());
       });
 
       it("nothing at all when the database refuses the write for a reason nobody expected", async () => {
@@ -726,17 +751,108 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         const answer = await post("/api/v1/requests", item(dnt("x")), { authorization: "Bearer nope" });
         expect([answer.status, "code" in answer.body]).toEqual([401, false]);
       });
+    });
 
-      it("nothing at all where nobody is signed in yet, whatever is wrong", async () => {
-        const open = ["register/options", "register/verify", "sign-in/verify"].map((name) => `/api/auth/${name}`);
-        for (const path of open) expect("code" in (await post(path, {}, {})).body, path).toBe(false);
-        const text = await h.ask(app, {
-          method: "POST",
-          path: "/api/auth/sign-out",
-          headers: { "content-type": "text/plain" },
-          body: "{}",
-        });
-        expect([text.status, "code" in text.body]).toEqual([415, false]);
+    describe("that change what they are checked against", () => {
+      it("a pin is refused as for a project that is gone, and leaves no row, when its project is deleted at the same moment", async () => {
+        // Right before the write, or right before one of the reads it is checked with.
+        const moments = ["the write", "entities", "retired_sources", "releases"];
+        const cases = [ADMIN, NOBODY].flatMap((email) =>
+          moments.flatMap((moment) => [1, null].map((release) => ({ email, moment, release }))),
+        );
+        for (const { email, moment, release } of cases) {
+          // Following the latest release reads no releases.
+          if (moment === "releases" && release === null) continue;
+          const id = fresh();
+          const gone = { ...project, value: { ...project.value, id, name: id } };
+          const grants = [{ project: id, source: "*", locale: "*" }];
+          if (email === NOBODY) await must("/api/people", { email, name: "Noor", grants });
+          await must("/api/publish", await publishing(await drafted([gone])));
+          const deletion = async () => {
+            const { drafts } = await must("/api/drafts", { items: [{ ref: `project:${id}`, after: null, base: gone }] });
+            await must("/api/publish", await publishing((drafts as Seen[]).map(({ ref, version }) => ({ ref, version }))));
+          };
+          const [path, pin] = [`/api/projects/${id}/pin`, { source: "default", release }];
+          let deleted = false;
+          const during = async () => {
+            await deletion();
+            deleted = true;
+          };
+          if (moment === "the write") once(during);
+          else onceReading(moment, during);
+          const raced = await post(path, pin, person(email));
+          beforeWrite = undefined;
+          expect(deleted, moment).toBe(true);
+          const late = await post(path, pin, person(email));
+          expect(raced.status, `${email}, ${moment}: ${raced.text.slice(0, 200)}`).toBeGreaterThanOrEqual(400);
+          expect([raced.status, { ...raced.body, requestId: "" }]).toEqual([late.status, { ...late.body, requestId: "" }]);
+          expect(await h.db.all("SELECT * FROM source_delivery WHERE project = ?", [id])).toEqual([]);
+          expect(await h.db.all("SELECT * FROM events WHERE type = 'delivery' AND title LIKE ?", [`%${id}%`])).toEqual([]);
+        }
+        await must("/api/people", { email: NOBODY, name: "Noor", grants: [] });
+      });
+
+      it("a pin is refused as for a content source that is gone when it is deleted right before the write", async () => {
+        const id = fresh();
+        const sources = [
+          { id: "default", name: "Default" },
+          { id: "help", name: "Help" },
+        ];
+        const whole = { ...project, value: { ...project.value, id, name: id, sources } };
+        await must("/api/publish", await publishing(await drafted([whole])));
+        const publishProject = async (after: object | null, base: object) => {
+          const { drafts } = await must("/api/drafts", { items: [{ ref: `project:${id}`, after, base }] });
+          await must("/api/publish", await publishing((drafts as Seen[]).map(({ ref, version }) => ({ ref, version }))));
+        };
+        const without = { ...whole, value: { ...whole.value, sources: sources.slice(0, 1) } };
+        once(() => publishProject(without, whole));
+        for (const _ of ["raced", "late"])
+          await refused([404, "SOURCE_NOT_FOUND"], `/api/projects/${id}/pin`, { source: "help", release: null });
+        expect(await h.db.all("SELECT * FROM source_delivery WHERE project = ? AND source = 'help'", [id])).toEqual([]);
+        // Later tests count the releases of every project.
+        await publishProject(null, without);
+      });
+
+      it("a pin is written once, and tries again only when a publish landed between its read and its write", async () => {
+        const body = await publishing(await drafted([dnt(fresh())]));
+        await publishNow();
+        const races: [name: string, tries: number, during: (() => Promise<unknown>)[]][] = [
+          ["one publish", 2, [publishNow]],
+          ["two publishes before one try", 2, [async () => (await publishNow(), await publishNow())]],
+          ["a publish before each of two tries", 3, [publishNow, publishNow]],
+          ["a refused publish", 1, [() => refused([409, "PUBLISHED_SINCE"], "/api/publish", body)]],
+        ];
+        for (const [name, tries, during] of races) {
+          await must("/api/projects/bookshop/pin", { source: "default", release: null });
+          const count = async (table: string) => (await h.db.all(`SELECT * FROM ${table}`)).length;
+          const [publishes, events] = [await count("publishes"), await count("events")];
+          let tried = 0;
+          const counting: typeof beforeWrite = async (statements) => {
+            if (!statements.some(({ sql }) => sql.includes("INTO source_delivery"))) return;
+            await during[tried++]?.();
+            // `refused` takes it away.
+            beforeWrite = counting;
+          };
+          beforeWrite = counting;
+          await must("/api/projects/bookshop/pin", { source: "default", release: 1 });
+          const landed = (await count("publishes")) - publishes;
+          beforeWrite = undefined;
+          expect([tried, landed], name).toEqual([tries, name === "a refused publish" ? 0 : name === "one publish" ? 1 : 2]);
+          expect(await count("events"), name).toBe(events + 1);
+          expect(await h.db.all("SELECT pin FROM source_delivery WHERE project = 'bookshop' AND source = 'default'"), name).toEqual([
+            { pin: 1 },
+          ]);
+        }
+        await must("/api/drafts/discard", { drafts: body.drafts });
+      });
+
+      it("an admin who changes themselves gets what the overview says of them from then on", async () => {
+        const grants = [{ project: "bookshop", source: "*", locale: "pt-PT" }];
+        for (const name of ["Inger the Second", "Inger"]) {
+          const answer = await post("/api/people", { email: ADMIN.toUpperCase(), name, grants });
+          expect([answer.status, answer.body.me]).toEqual([200, expect.objectContaining({ email: ADMIN, name, admin: true })]);
+          expect(answer.body).toEqual((await h.ask(app, { path: "/api/overview", headers: person() })).body);
+        }
       });
     });
 
@@ -779,6 +895,37 @@ export function defineSavesScenario(host: RouteHost & { rowsRead?: () => number 
         }
         if (name === "save drafts" || name === "import") expect(added("drafts")).toBe(1);
       });
+
+      // These read nothing after their write, so only the write itself can fail once it is stored.
+      it.each(OWN_ANSWERS.slice(3, 7).map(({ name }, i) => [name, i + 3] as const))(
+        "answer a 500 without a code, and are stored once: %s, when the database loses the answer",
+        async (name, i) => {
+          const [path, body] = await (OWN_ANSWERS[i] as Save).request();
+          const before = await stored();
+          afterWrite = () => Promise.reject(new Error("D1_ERROR: Network connection lost."));
+          const answer = await post(path, body, headersFor(path));
+          afterWrite = undefined;
+          expect([answer.status, answer.body]).toEqual([500, { error: "Something went wrong", requestId: expect.any(String) as string }]);
+          const after = await stored();
+          const added = (table: string) => (after[table]?.length ?? 0) - (before[table]?.length ?? 0);
+          const counts = [added("service_accounts"), added("credentials"), added("sign_in_links")];
+          expect(counts).toEqual(
+            { "new service account": [1, 0, 0], "new key": [0, 1, 0], "new sign-in link": [0, 0, 1] }[name] ?? [0, 0, 0],
+          );
+          expect(added("events"), name).toBe(1);
+          if (name !== "new key") return;
+          // What an admin finds: the key by its name, never used, and nothing that shows the key itself. They revoke it.
+          const { credentials } = (await must("/api/overview")) as { credentials: Body[] };
+          const lost = credentials.filter((credential) => credential.name === (body as Body).name);
+          expect(lost).toMatchObject([{ kind: "key", lastUsedAt: null, revokedAt: null }]);
+          expect(
+            Object.keys(lost[0] ?? {})
+              .sort()
+              .join(),
+          ).toBe("account,createdAt,createdBy,expiresAt,id,kind,lastUsedAt,name,revokedAt,subject");
+          await must(`/api/service-accounts/${accountId}/credentials/${String(lost[0]?.id)}/revoke`, {});
+        },
+      );
     });
   });
 }

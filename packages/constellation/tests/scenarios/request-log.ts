@@ -10,6 +10,7 @@ import type {
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
+import { OPERATIONS } from "../../src/server/operations/index.js";
 import { asSeenNow, type EverythingAnswer } from "../fixtures.js";
 
 export interface RequestLogHost {
@@ -36,51 +37,16 @@ const PROJECT = {
   sources: [{ id: "default", name: "Default" }],
 };
 
-/** Every route's path with one address that fits it; route-table.test.ts checks that the app has no others. */
-export const ROUTE_PATHS: [shape: string, path: string][] = [
-  ["/health", "/health"],
-  ["/ready", "/ready"],
-  ["/api/v1/glossaries/{project}/{source}", "/api/v1/glossaries/bookshop/default"],
-  ["/api/v1/glossaries/{project}/{source}/releases/{release}", "/api/v1/glossaries/bookshop/default/releases/1"],
-  ["/api/v1/openapi.json", "/api/v1/openapi.json"],
-  ["/api/v1/translate", "/api/v1/translate"],
-  ["/api/v1/requests", "/api/v1/requests"],
-  ["/api/v1/requests/{id}/withdraw", "/api/v1/requests/abc/withdraw"],
-  ...["status", "register/options", "register/verify", "sign-in/options", "sign-in/verify", "sign-out", "links", "revoke"].map(
-    (route): [string, string] => [`/api/auth/${route}`, `/api/auth/${route}`],
-  ),
-  ...[
-    "workspace",
-    "overview",
-    "glossary",
-    "glossary/same",
-    "export",
-    "import",
-    "drafts",
-    "drafts/discard",
-    "drafts/headlines",
-    "preview",
-    "publish",
-    "requests",
-    "people",
-    "reviews/keep",
-    "model-settings",
-    "model-prices",
-    "model-prices/refresh",
-  ].map((route): [string, string] => [`/api/${route}`, `/api/${route}`]),
-  ["/api/drafts/{ref}", "/api/drafts/dnt:d1"],
-  ["/api/rules/{rule}/overrides", "/api/rules/tone/overrides"],
-  ["/api/requests/{id}", "/api/requests/abc"],
-  ["/api/requests/{id}/approve", "/api/requests/abc/approve"],
-  ["/api/requests/{id}/return", "/api/requests/abc/return"],
-  ["/api/requests/{id}/withdraw", "/api/requests/abc/withdraw"],
-  ["/api/projects/{project}/pin", "/api/projects/bookshop/pin"],
-  ["/api/service-accounts", "/api/service-accounts"],
-  ["/api/service-accounts/{id}", "/api/service-accounts/abc"],
-  ["/api/service-accounts/{id}/keys", "/api/service-accounts/abc/keys"],
-  ["/api/service-accounts/{id}/identities", "/api/service-accounts/abc/identities"],
-  ["/api/service-accounts/{id}/credentials/{credential}/revoke", "/api/service-accounts/abc/credentials/def/revoke"],
-];
+/** What the addresses below have for each name in a path. */
+const NAMES: Record<string, string> = {
+  ...{ project: "bookshop", source: "default", release: "1", ref: "dnt:d1", rule: "tone", id: "abc", credential: "def" },
+};
+
+/** Every route's path, with one address that fits it. */
+export const ROUTE_PATHS = [...new Set(OPERATIONS.map(({ path }) => path))].map((path): [shape: string, path: string] => [
+  path,
+  path.replace(/\{(\w+)\}/g, (_, name: string) => NAMES[name] ?? "no example"),
+]);
 
 const RULE = { id: "r1", ruleId: "r1", category: "r1", instruction: "Be warm.", send: "always", terms: [], pattern: "" };
 const BOOKSHOP_PT = { project: "bookshop", source: "all", locale: "pt-PT" };

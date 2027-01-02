@@ -172,10 +172,11 @@ describe("the workspace document", () => {
       const body = operation.requestBody?.content["application/json"]?.example;
       expect(body !== undefined, name).toBe(method === "post");
       const url = `https://constellation.test${path.replace("{ref}", "term:t2").replace(/\{\w+\}/g, "x")}`;
+      const headers = Object.keys(operation.responses["200"]?.headers ?? {}).map((header): [string, string] => [header, "any"]);
       const problems = (sent: unknown, answer: unknown) =>
         problemsOf(
           new Request(url, { method, ...(sent === undefined ? {} : { body: JSON.stringify(sent) }) }),
-          Response.json(answer, { headers: { "x-request-id": "any" } }),
+          Response.json(answer, { headers }),
         );
       expect(await problems(body, example), name).toEqual([]);
       // Or a path the checker doesn't match would pass whatever was sent or answered.

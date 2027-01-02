@@ -22,7 +22,7 @@ import {
   term,
 } from "./schemas.js";
 
-const publishGrant = z
+export const publishGrant = z
   .object({ project: z.string(), source: z.string(), locale: z.string() })
   .meta({ id: "PublishGrant", description: "* matches any." });
 
@@ -53,11 +53,13 @@ const permission = openCodes(PERMISSIONS, {
   "usage:read": "Read usage.",
 });
 
+export const accountGrant = z.object({ ...publishGrant.shape, permissions: z.array(permission) });
+
 const serviceAccount = z
   .object({
     id: z.string(),
     name: z.string(),
-    grants: z.array(z.object({ ...publishGrant.shape, permissions: z.array(permission) })),
+    grants: z.array(accountGrant),
     disabled: z.boolean(),
   })
   .meta({ id: "ServiceAccount" });
@@ -108,7 +110,7 @@ const activity = z
   })
   .meta({ id: "ActivityEvent" });
 
-const price = z
+export const price = z
   .object({ inputPerMillion: z.number(), outputPerMillion: z.number(), cachedInputPerMillion: z.number().optional() })
   .meta({ id: "ModelPrice", description: "US dollars per million tokens." });
 
@@ -124,7 +126,7 @@ const catalog = z
   })
   .meta({ id: "ModelCatalog" });
 
-const modelSettings = z
+export const modelSettings = z
   .object({
     chain: z.array(z.string()).optional(),
     allowed: z.array(z.string()).optional(),
