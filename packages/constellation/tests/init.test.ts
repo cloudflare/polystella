@@ -56,7 +56,7 @@ describe("init", () => {
     expect(read("wrangler.jsonc")).toContain(`"compatibility_date": "${new Date().toISOString().slice(0, 10)}"`);
     expect(read("wrangler.jsonc")).toContain('"bucket_name": "my-glossary-snapshots"');
     // Otherwise the static assets answer both with the start page, whatever state the app is in.
-    expect(read("wrangler.jsonc")).toContain('"run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"]');
+    expect(read("wrangler.jsonc")).toContain('"run_worker_first": ["/api/*", "/health", "/ready"]');
     for (const file of ["README.md", "package.json", "wrangler.jsonc", "src/worker.ts"]) expect(read(file)).not.toMatch(/\{\{/);
     expect(read("src/worker.ts")).toContain('import { workersAIModels } from "./models.js"');
     // An unset variable must reach /health and /ready, not throw before the app is made.

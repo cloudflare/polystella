@@ -1,5 +1,5 @@
 // Requests and answers saved as version 1 first answered them. A change that fails here breaks a client that works today: add
-// an entry for something new, and never edit one to make it pass.
+// an entry for something new, and change one only for a break that was decided, never to make it pass.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Entity } from "../src/index.js";

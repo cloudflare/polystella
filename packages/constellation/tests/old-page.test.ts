@@ -166,8 +166,10 @@ describe("a tab from before the update", () => {
 
   it("says Not found for a path there is none of, which a newer page reads as an update under way", async () => {
     const { call } = await office();
-    for (const path of ["/api/nothing", "/api/state", "/api/publish/now", "/api/service-accounts/a/b"]) {
+    for (const path of ["/api/nothing", "/api/publish/now", "/api/service-accounts/a/b"]) {
       expect(await call(path, {}), path).toMatchObject({ status: 404, body: { error: "Not found" } });
     }
+    // The same when only its method is new.
+    expect(await call("/api/overview", {})).toMatchObject({ status: 405, body: { error: "Method not allowed" } });
   });
 });

@@ -180,7 +180,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     current.releases.filter((r) => r.project === "bookshop" && r.source === source).map((r: Release) => [r.number, r.locales, r.dropped]);
 
   async function fetchBundle(source: string, key: string, release?: number) {
-    const path = `/glossaries/bookshop/${source}${release === undefined ? "" : `@${release}`}.json`;
+    const path = `/api/v1/glossaries/bookshop/${source}${release === undefined ? "" : `/releases/${release}`}`;
     return send(null, "GET", path, undefined, { authorization: `Bearer ${key}` });
   }
   async function bundle(source: string, key: string, release?: number): Promise<Bundle> {

@@ -151,8 +151,7 @@ export default {
   "compatibility_date": "2026-08-28",
   "assets": {
     "directory": "./node_modules/@cloudflare/polystella-constellation/dist/ui",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"],
+    "run_worker_first": ["/api/*", "/health", "/ready"],
   },
   "d1_databases": [{ "binding": "DB", "database_name": "constellation", "database_id": "<id>" }],
   "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "constellation-snapshots" }],
@@ -180,11 +179,11 @@ const app = createConstellation({
 createServer(nodeHandler({ app, origin })).listen(8787, "127.0.0.1");
 ```
 
-`nodeHandler` answers `/api/*`, `/glossaries/*`, [`/health` and `/ready`](#health-and-readiness) with the app, serves `dist/ui` (the web app and the [API reference](#api-reference)) for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
+`nodeHandler` answers `/api/*`, [`/health` and `/ready`](#health-and-readiness) with the app, serves the files of `dist/ui` (the web app and the [API reference](#api-reference)) at every other address, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
 
 ### Elsewhere
 
-Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*`, `/glossaries/*`, `/health` and `/ready`, with a folder's `index.html` under `/reference/` and `dist/ui/index.html` for unknown paths.
+Any host that speaks `Request`/`Response` works. Send `/api/*`, `/health` and `/ready` to the app, and serve the files of `dist/ui` at every other address, with a folder's `index.html` for the folder itself. Answer `404` where there is no file: a build with a wrong address would take the web app's page for a glossary.
 
 ### When the database fills up
 
@@ -285,16 +284,16 @@ Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address pe
 
 ### Access service tokens
 
-Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*` past Access, so machines use a service account key there. To let a machine prove itself with an Access service token instead, Access has to check those paths without blocking keys:
+Behind Cloudflare Access, the generated apps let `/api/v1/*` past Access, so machines use a service account key there. To let a machine prove itself with an Access service token instead, Access has to check those addresses without blocking keys:
 
 1. Put the app on a custom domain. A second Access application on a `workers.dev` hostname hasn't been tried; a custom domain works.
 2. Create a service token in **Zero Trust** → **Access controls** → **Service credentials**, and copy its Client ID and Client Secret.
-3. Add a second self-hosted Access application for the same domain with the paths `/glossaries/*` and `/api/v1/*`, and two policies: **Service Auth** including that service token, listed above **Bypass** including **Everyone**. Access checks Bypass and Service Auth policies in the order they're listed, so a valid service token gets a signed token from Access and everything else, keys included, goes through to the app.
-4. Remove `/glossaries/*` and `/api/v1/*` from the first application's public path overrides; the second application now covers them.
+3. Add a second self-hosted Access application for the same domain with the path `/api/v1/*`, and two policies: **Service Auth** including that service token, listed above **Bypass** including **Everyone**. Access checks Bypass and Service Auth policies in the order they're listed, so a valid service token gets a signed token from Access and everything else, keys included, goes through to the app.
+4. Remove `/api/v1/*` from the first application's public path overrides; the second application now covers it.
 5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
 6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
 
-The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. For every request that reaches the app, keep its [request records](#request-ids-and-logs): they name the service account, not which key. Log requests in front of the app if you need more. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. For every request that reaches the app, keep its [request records](#request-ids-and-logs): they name the service account, not which key. Log requests in front of the app if you need more. To allow service tokens only, skip the second application: remove `/api/v1/*` from the first one's public path overrides and add a **Service Auth** policy to it, so keys never get past Access.
 
 ## Service accounts
 
@@ -315,7 +314,7 @@ An account proves itself with a **credential**: an API key or a linked machine i
 
 **Machine identities** are ones the deployment verified, such as an Access service token (see [Access service tokens](#access-service-tokens)), which an admin links to the account by its Client ID. A Client ID links to one account at a time; revoke the link to move it. A custom `identity` can return `{ machine }` the same way, only for machines it verified.
 
-- Credentials work only on `/glossaries/*` and `/api/v1/*`. The workspace endpoints never accept a key or a machine identity, and the machine endpoints never accept a person. A missing, unknown, expired or revoked credential, an unlinked identity and a disabled account all get the same 401.
+- Credentials work only on `/api/v1/*`. The workspace endpoints never accept a key or a machine identity, and the machine endpoints never accept a person. A missing, unknown, expired or revoked credential, an unlinked identity and a disabled account all get the same 401.
 - Credentials are revoked, never deleted, and stay listed under the account. Last use updates at most once a minute, and activity shows which key or identity each action came through.
 - Publishing, approving and model settings stay with people, and only admins manage accounts and their credentials. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
 - Accounts can be disabled but are never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; revoke a leaked key first.
@@ -333,12 +332,12 @@ Machine endpoints answer small JSON bodies, never the workspace state:
 
 ## Bundles
 
-Builds fetch a content source's bundle with a service account key (or a linked machine identity) that has `glossary:read` on that source (a grant naming the source, or source `*` for every source of its project). Bundle URLs have exactly two path segments, the project id and the source id (a project with one source uses `default`):
+Builds fetch a content source's bundle with a service account key (or a linked machine identity) that has `glossary:read` on that source (a grant naming the source, or source `*` for every source of its project). A bundle URL names the project and the source (a project with one source uses `default`):
 
-- `GET /glossaries/{project}/{source}.json`: the release the source is pinned to, or its latest.
-- `GET /glossaries/{project}/{source}@{release}.json`: an exact release of that source. Pinned and numbered reads keep working after later releases.
+- `GET /api/v1/glossaries/{project}/{source}`: the release the source is pinned to, or its latest.
+- `GET /api/v1/glossaries/{project}/{source}/releases/{number}`: an exact release of that source. Pinned and numbered reads keep working after later releases.
 
-Ids are letters, digits, `-` and `_`, up to 100, so neither `@` nor `.` can be part of one. Any other shape, including the old one-segment `/glossaries/{project}.json`, answers `404`. Release numbers and pins belong to one source: `blog/mobile@3.json` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, but only to an account whose grants covered it before it was deleted; every other caller gets what a source that never existed gets. Deleting a project deletes all its sources. Release history stays in the app.
+Ids are letters, digits, `-` and `_`, up to 100. Release numbers and pins belong to one source: `blog/mobile/releases/3` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, but only to an account whose grants covered it before it was deleted; every other caller gets what a source that never existed gets. Deleting a project deletes all its sources. Release history stays in the app.
 
 A source gets its first release when a publish first changes its output, so after an upgrade a source other than `default` answers `404` until then.
 
@@ -375,7 +374,7 @@ Send the key as `Authorization: Bearer <key>`, or use a linked machine identity.
 }
 ```
 
-**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a key: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
+**Proxies and Access.** Let `/api/v1/*` past a sign-in proxy, so that service accounts reach bundles and the rest of the API with their own key. In Cloudflare Access that is one public path override. Every other `/api/*` address stays behind the normal sign-in. To check, ask for a bundle without a key: you should get Constellation's `401`, not a sign-in page.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 
@@ -783,20 +782,26 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 {
   "requestId": "0b6f3c1e-6a2d-4c0e-9a4b-2d1f0c9e8a77",
   "method": "GET",
-  "route": "/glossaries/{project}/{source}.json",
+  "route": "/api/v1/glossaries/{project}/{source}",
   "status": 200,
   "durationMs": 12,
   "serviceAccountId": "5f0d…"
 }
 ```
 
-`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error, a failed readiness check and a [full database](#when-the-database-fills-up) add `error`, the last one also to requests that succeed: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
+`route` is the route's shape, never the address that was called (`other` when there is no such address), and `serviceAccountId` is there once a service account has proved itself. An unexpected error, a failed readiness check and a [full database](#when-the-database-fills-up) add `error`, the last one also to requests that succeed: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
 
 A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a [repeated](#repeating-a-request) one only `replayOf`. When the caller leaves or time runs out before the calls can start, the record has only the `code` too, `CANCELLED` or `DEADLINE_EXCEEDED`. After that it is the longer one, for a caller who left with the `status` `cancelled` and what was spent. An `Idempotency-Key` is never logged. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
 A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower cap as `maxBodyBytes`. It answers one kind of request itself, without an ID or a record: a full URL as the target, which never leads to one of the app's routes.
+
+### Addresses and methods
+
+- An address the app doesn't have answers `404`, and one that takes another method `405`, which `Allow` lists. Both come before sign-in, so they say nothing about what an installation holds. Whether a project, source, draft or account exists shows only to those who may see it.
+- `HEAD` works wherever `GET` does. The API answers it with the same status and headers, but no `Content-Length`. Asking for a bundle that way doesn't count as a download.
+- An address counts as it was sent: `/%61pi/v1/…` isn't `/api/v1/…`. A name in it, such as a project's id, is decoded once, and one that can't exist is a `404`.
 
 ### Health and readiness
 
@@ -809,13 +814,7 @@ A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower ca
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 
-On Workers, both paths must reach the Worker rather than the web app: list them in `run_worker_first`, as in [On Cloudflare Workers](#on-cloudflare-workers). **An app generated from an earlier template needs this added to its `wrangler.jsonc`**, or both paths answer `200` with the start page whatever state the app is in:
-
-```jsonc
-"run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"],
-```
-
-On Node, `nodeHandler` already passes both to the app, so upgrading the package is enough.
+On Workers, both must reach the Worker rather than the web app's files: list them in `run_worker_first`, as in [On Cloudflare Workers](#on-cloudflare-workers).
 
 ### Workspace endpoints
 
