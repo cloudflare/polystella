@@ -1,0 +1,855 @@
+{
+  "a translation": {
+    "status": 200,
+    "retryAfter": null,
+    "tookMs": 0,
+    "answer": {
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "fr-FR: 1 words\n\nfr-FR: 2 words\n\nfr-FR: 3 words",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 300,
+            "cachedInputTokens": 0,
+            "outputTokens": 30,
+            "reasoningTokens": 0,
+            "complete": true
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 3,
+            "bypassed": 0
+          }
+        },
+        "pt-PT": {
+          "status": "success",
+          "content": "pt-PT: 1 words\n\npt-PT: 2 words\n\npt-PT: 3 words",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 300,
+            "cachedInputTokens": 0,
+            "outputTokens": 30,
+            "reasoningTokens": 0,
+            "complete": true
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 3,
+            "bypassed": 0
+          }
+        },
+        "de-DE": {
+          "status": "success",
+          "content": "de-DE: 1 words\n\nde-DE: 2 words\n\nde-DE: 3 words",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 300,
+            "cachedInputTokens": 0,
+            "outputTokens": 30,
+            "reasoningTokens": 0,
+            "complete": true
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 3,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 9,
+        "inputTokens": 900,
+        "cachedInputTokens": 0,
+        "outputTokens": 90,
+        "reasoningTokens": 0,
+        "complete": true
+      }
+    },
+    "translation": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 3,
+      "characters": 13503,
+      "status": "success",
+      "locales": {
+        "fr-FR": [],
+        "pt-PT": [],
+        "de-DE": []
+      },
+      "models": ["alpha"],
+      "usage": {
+        "calls": 9,
+        "inputTokens": 900,
+        "cachedInputTokens": 0,
+        "outputTokens": 90,
+        "reasoningTokens": 0,
+        "complete": true
+      },
+      "providerErrors": {}
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "1 word "],
+      [0, "alpha", "fr-FR", "2 word "],
+      [0, "alpha", "fr-FR", "3 word "],
+      [0, "alpha", "pt-PT", "1 word "],
+      [0, "alpha", "pt-PT", "2 word "],
+      [0, "alpha", "pt-PT", "3 word "],
+      [0, "alpha", "de-DE", "1 word "],
+      [0, "alpha", "de-DE", "2 word "],
+      [0, "alpha", "de-DE", "3 word "]
+    ]
+  },
+  "the next model": {
+    "status": 200,
+    "retryAfter": null,
+    "tookMs": 750,
+    "answer": {
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "fr-FR: Hello",
+          "modelsUsed": ["beta"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 100,
+            "cachedInputTokens": 0,
+            "outputTokens": 10,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 3,
+        "inputTokens": 100,
+        "cachedInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "library",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 1,
+      "characters": 5,
+      "status": "success",
+      "locales": {
+        "fr-FR": []
+      },
+      "models": ["alpha", "beta"],
+      "usage": {
+        "calls": 3,
+        "inputTokens": 100,
+        "cachedInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_503": 2
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "Hello"],
+      [250, "alpha", "fr-FR", "Hello"],
+      [750, "beta", "fr-FR", "Hello"]
+    ]
+  },
+  "a part": {
+    "status": 200,
+    "retryAfter": null,
+    "tookMs": 750,
+    "answer": {
+      "status": "partial",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "fr-FR: Hello",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 1,
+            "inputTokens": 100,
+            "cachedInputTokens": 0,
+            "outputTokens": 10,
+            "reasoningTokens": 0,
+            "complete": true
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        },
+        "pt-PT": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        },
+        "de-DE": {
+          "status": "success",
+          "content": "de-DE: Hello",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": 1,
+            "inputTokens": 100,
+            "cachedInputTokens": 0,
+            "outputTokens": 10,
+            "reasoningTokens": 0,
+            "complete": true
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 5,
+        "inputTokens": 200,
+        "cachedInputTokens": 0,
+        "outputTokens": 20,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 1,
+      "characters": 5,
+      "status": "partial",
+      "locales": {
+        "fr-FR": [],
+        "pt-PT": ["PROVIDER_ERROR"],
+        "de-DE": []
+      },
+      "models": ["alpha"],
+      "usage": {
+        "calls": 5,
+        "inputTokens": 200,
+        "cachedInputTokens": 0,
+        "outputTokens": 20,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_503": 3
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "Hello"],
+      [0, "alpha", "pt-PT", "Hello"],
+      [0, "alpha", "de-DE", "Hello"],
+      [250, "alpha", "pt-PT", "Hello"],
+      [750, "alpha", "pt-PT", "Hello"]
+    ]
+  },
+  "a rate limit": {
+    "status": 500,
+    "retryAfter": null,
+    "tookMs": 3000,
+    "answer": {
+      "error": "Nothing could be translated. Each locale's errors say why",
+      "code": "TRANSLATION_FAILED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        },
+        "pt-PT": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        },
+        "de-DE": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 9,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 1,
+      "characters": 5,
+      "status": "failed",
+      "locales": {
+        "fr-FR": ["PROVIDER_ERROR"],
+        "pt-PT": ["PROVIDER_ERROR"],
+        "de-DE": ["PROVIDER_ERROR"]
+      },
+      "models": ["alpha"],
+      "usage": {
+        "calls": 9,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_429": 9
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "Hello"],
+      [0, "alpha", "pt-PT", "Hello"],
+      [0, "alpha", "de-DE", "Hello"],
+      [1000, "alpha", "fr-FR", "Hello"],
+      [1000, "alpha", "pt-PT", "Hello"],
+      [1000, "alpha", "de-DE", "Hello"],
+      [3000, "alpha", "fr-FR", "Hello"],
+      [3000, "alpha", "pt-PT", "Hello"],
+      [3000, "alpha", "de-DE", "Hello"]
+    ]
+  },
+  "a rate limit until time runs out": {
+    "status": 504,
+    "retryAfter": null,
+    "tookMs": 45000,
+    "answer": {
+      "error": "Time ran out before anything was translated. The model provider limits how much may be sent to it. Try again later",
+      "code": "DEADLINE_EXCEEDED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "2"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "3"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "4"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "5"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "6"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "7"
+            },
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "8"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "9"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "10"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "11"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "12"
+            }
+          ],
+          "usage": {
+            "calls": 32,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 12,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 32,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 12,
+      "characters": 54015,
+      "status": "failed",
+      "locales": {
+        "fr-FR": ["PROVIDER_ERROR", "DEADLINE_EXCEEDED"]
+      },
+      "models": ["alpha"],
+      "usage": {
+        "calls": 32,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_429": 32
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "1 word "],
+      [0, "alpha", "fr-FR", "2 word "],
+      [0, "alpha", "fr-FR", "3 word "],
+      [0, "alpha", "fr-FR", "4 word "],
+      [1000, "alpha", "fr-FR", "5 word "],
+      [1000, "alpha", "fr-FR", "6 word "],
+      [1000, "alpha", "fr-FR", "7 word "],
+      [1000, "alpha", "fr-FR", "8 word "],
+      [3000, "alpha", "fr-FR", "9 word "],
+      [3000, "alpha", "fr-FR", "10 word"],
+      [3000, "alpha", "fr-FR", "11 word"],
+      [3000, "alpha", "fr-FR", "12 word"],
+      [7000, "alpha", "fr-FR", "1 word "],
+      [7000, "alpha", "fr-FR", "2 word "],
+      [7000, "alpha", "fr-FR", "3 word "],
+      [7000, "alpha", "fr-FR", "4 word "],
+      [15000, "alpha", "fr-FR", "5 word "],
+      [15000, "alpha", "fr-FR", "6 word "],
+      [15000, "alpha", "fr-FR", "7 word "],
+      [15000, "alpha", "fr-FR", "8 word "],
+      [23000, "alpha", "fr-FR", "9 word "],
+      [23000, "alpha", "fr-FR", "10 word"],
+      [23000, "alpha", "fr-FR", "11 word"],
+      [23000, "alpha", "fr-FR", "12 word"],
+      [31000, "alpha", "fr-FR", "1 word "],
+      [31000, "alpha", "fr-FR", "2 word "],
+      [31000, "alpha", "fr-FR", "3 word "],
+      [31000, "alpha", "fr-FR", "4 word "],
+      [39000, "alpha", "fr-FR", "5 word "],
+      [39000, "alpha", "fr-FR", "6 word "],
+      [39000, "alpha", "fr-FR", "7 word "],
+      [39000, "alpha", "fr-FR", "8 word "]
+    ]
+  },
+  "no capacity at Workers AI": {
+    "status": 500,
+    "retryAfter": null,
+    "tookMs": 3000,
+    "answer": {
+      "error": "Nothing could be translated. Each locale's errors say why",
+      "code": "TRANSLATION_FAILED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 3,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "library",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 1,
+      "characters": 5,
+      "status": "failed",
+      "locales": {
+        "fr-FR": ["PROVIDER_ERROR"]
+      },
+      "models": ["alpha", "beta"],
+      "usage": {
+        "calls": 3,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_429": 3
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "Hello"],
+      [1000, "alpha", "fr-FR", "Hello"],
+      [3000, "beta", "fr-FR", "Hello"]
+    ]
+  },
+  "a failure": {
+    "status": 500,
+    "retryAfter": null,
+    "tookMs": 750,
+    "answer": {
+      "error": "Nothing could be translated. Each locale's errors say why",
+      "code": "TRANSLATION_FAILED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "The model provider couldn't answer",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": 3,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 1,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 3,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "library",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 1,
+      "characters": 5,
+      "status": "failed",
+      "locales": {
+        "fr-FR": ["PROVIDER_ERROR"]
+      },
+      "models": ["alpha", "beta"],
+      "usage": {
+        "calls": 3,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {
+        "http_503": 3
+      }
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "Hello"],
+      [250, "alpha", "fr-FR", "Hello"],
+      [750, "beta", "fr-FR", "Hello"]
+    ]
+  },
+  "a call that never ends": {
+    "status": 504,
+    "retryAfter": null,
+    "tookMs": 45000,
+    "answer": {
+      "error": "Time ran out before anything was translated. Send fewer texts or locales at a time",
+      "code": "DEADLINE_EXCEEDED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "1"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "2"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "3"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "4"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "5"
+            },
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "Time ran out before this text was translated",
+              "segment": "6"
+            }
+          ],
+          "usage": {
+            "calls": 4,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "complete": false
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 6,
+            "bypassed": 0
+          }
+        }
+      },
+      "usage": {
+        "calls": 4,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      }
+    },
+    "translation": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "format": "text",
+      "sourceLanguage": "en",
+      "segments": 6,
+      "characters": 27006,
+      "status": "failed",
+      "locales": {
+        "fr-FR": ["DEADLINE_EXCEEDED"]
+      },
+      "models": ["alpha"],
+      "usage": {
+        "calls": 4,
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "complete": false
+      },
+      "providerErrors": {}
+    },
+    "calls": [
+      [0, "alpha", "fr-FR", "1 word "],
+      [0, "alpha", "fr-FR", "2 word "],
+      [0, "alpha", "fr-FR", "3 word "],
+      [0, "alpha", "fr-FR", "4 word "]
+    ]
+  },
+  "a refusal": {
+    "status": 403,
+    "retryAfter": null,
+    "tookMs": 0,
+    "answer": {
+      "error": "This service account can't translate this content source into xx-XX",
+      "code": "TARGET_NOT_AVAILABLE"
+    },
+    "translation": {
+      "code": "TARGET_NOT_AVAILABLE"
+    },
+    "calls": []
+  }
+}

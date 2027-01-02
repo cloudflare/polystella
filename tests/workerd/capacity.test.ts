@@ -31,6 +31,41 @@ describe("the capacity object", () => {
     expect(await alarm()).toBe(permitEnds);
   });
 
+  // Each is a row that Cloudflare counts.
+  it("writes as much for a call as the README says", async () => {
+    const world = await startInWorkerd({ slots: 3 });
+    const call = { model: "model", project: "bookshop", tokens: 1 };
+    const writesOf = async (operation: () => Promise<unknown>): Promise<number> => {
+      let writes = 0;
+      const count = (): boolean => ((writes += 1), false);
+      await world.whileWritesFail(count, "before", operation);
+      return writes;
+    };
+    const acquire = async (waitMs = 0) => {
+      const answer = await world.capacity.acquireImmediate({ ...call, waitMs });
+      if (!answer.granted) throw new Error(answer.reason);
+      return answer.permit;
+    };
+    expect(await writesOf(async () => world.capacity.release(await acquire())), "a slot at once").toBe(2);
+
+    const [first, second] = [await acquire(), await acquire(), await acquire()];
+    expect(await writesOf(() => world.capacity.acquireImmediate({ ...call, waitMs: 0 })), "no slot").toBe(0);
+    expect(await writesOf(() => world.capacity.status()), "the check of the limits").toBe(0);
+
+    let waiting: ReturnType<typeof acquire> | undefined;
+    const joins = await writesOf(async () => {
+      waiting = acquire(60_000);
+      await world.capacity.status();
+    });
+    await world.capacity.release(first);
+    const waited = await waiting!;
+    expect(joins + (await writesOf(() => world.capacity.release(waited))), "a slot after a wait").toBe(1);
+
+    expect(await writesOf(acquire), "the start of a call").toBe(1);
+    await world.capacity.acquireBackground({ ...call, jobId: "job", locale: "pt-PT" });
+    expect(1 + (await writesOf(() => world.capacity.release(second))), "a slot that goes on to a job").toBe(4);
+  });
+
   it.each([
     // The state alone never fails in the real storage, which would keep the deleted place in line too. So here it has to ask again.
     ["its state", "put", "state", []],

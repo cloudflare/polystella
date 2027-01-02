@@ -27,6 +27,7 @@ export type TranslationRequestErrorCode =
   | "IDEMPOTENCY_KEY_REUSED"
   | "ANSWER_NOT_KEPT"
   | "DEADLINE_EXCEEDED"
+  | "CAPACITY_UNAVAILABLE"
   | "CANCELLED";
 
 /**
@@ -224,6 +225,13 @@ export function parseTranslationRequest(body: unknown): TranslationRequest {
     return invalid(first ? `${issuePath(first.path)}: ${first.message}` : "The request is not valid");
   }
   const request = parsed.data;
+  // zod checks every hint but one for `__proto__`, which it leaves out without a word. So the caller's own object goes on.
+  const hints = (body as TranslationRequest).context?.hints;
+  if (request.context && hints) {
+    const proto: unknown = Object.getOwnPropertyDescriptor(hints, "__proto__")?.value;
+    if (proto !== undefined && typeof proto !== "string") invalid("context.hints.__proto__: Invalid input: expected string");
+    request.context.hints = hints;
+  }
   const targetLocales = request.targetLocales.map((tag, i) => localeTag(tag, `targetLocales[${i}]`));
   const seen = new Set<string>();
   for (const tag of targetLocales) {

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import type { Capacity } from "../../capacity/capacity.js";
 import type { Credential, Person, ServiceAccount } from "../../model.js";
 import type { TranslationLimits } from "../../translation/limits.js";
 import type { SnapshotStore } from "../ports.js";
@@ -20,6 +21,10 @@ export interface Services {
   migrated(): Promise<void>;
   /** Makes a translator for every model offered, as a request with no stored model settings would; nothing when translation is off. */
   makeTranslators(): void;
+  /** Set when the installation shares its AI capacity. */
+  capacity: Capacity | undefined;
+  /** Every model offered. */
+  modelIds: string[];
   /** What one translation request may hold and how long it may take in this installation. */
   requestLimits: TranslationLimits;
   /** A release's glossaries: the one named, or else the pinned or newest. */

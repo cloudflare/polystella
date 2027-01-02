@@ -311,8 +311,20 @@ no value.
   still runs can't be stopped, but its result isn't used. The time doesn't bound the app's own
   work on the text or, on Node, the upload before it, which ends with Node's own
   `requestTimeout`. No other route has a time limit of its own.
-- **Not limited yet (code only):** requests per account, spending, and the calls
-  of all requests together. A `translate` key is a key to the provider's bill.
+- **Not limited yet (code only):** requests per account and spending. The calls
+  of all requests together are limited only when the host sets `capacity`. A
+  `translate` key is a key to the provider's bill, and with `capacity` one
+  account can also use up the slots that everybody shares.
+- **Shared capacity:** with `capacity`, no call starts without a permit from the
+  coordinator, also when it fails or doesn't answer. Before the first call the
+  request then ends with a `503`; later it ends with what is finished, or a
+  `500`. A mistake in the limits never means that there is none: no call goes to
+  a model it is about, or to another one in its place. The first permit is
+  waited for at most a fifth of the time limit. A
+  permit is given back when the call ends, the caller leaves or time runs out,
+  and ends by itself after `permitMs` when that fails, or when it is granted
+  more than 30 seconds after a Worker's answer. The coordinator gets the
+  model's id, the project's id and token counts, never content.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow
   pattern together with a long text can hold up the app. Publishers are

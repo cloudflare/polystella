@@ -45,6 +45,6 @@ Use `**` for all strings in structured data. Markdown and MDX front matter take 
 
 ## Guide one translation
 
-`context.document` describes the whole input (4,000 characters maximum). `context.hints` maps catalog keys or exact selected paths to notes. A hint that matches nothing causes `INVALID_HINTS`. Plain text and Markdown body paragraphs do not accept hints.
+`context.document` describes the whole input (4,000 characters maximum). `context.hints` maps catalog keys or exact selected paths to notes. A hint that matches nothing causes `INVALID_HINTS`, whatever its key is, `__proto__` included. Plain text and Markdown body paragraphs do not accept hints.
 
 `instructions` (2,000 characters maximum) take precedence over style rules. Placeholder and glossary checks still apply. Use `model` for [per-request model overrides](/constellation/models/). `cache` accepts `default` or `bypass`; neither prevents [replay of a saved answer](/api/idempotency/).

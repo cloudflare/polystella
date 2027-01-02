@@ -286,6 +286,57 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await setModels(at("bookshop"), null);
     });
 
+    describe("a hint for a key that every object has", () => {
+      // Written as text, because an object literal can't have its own `__proto__`.
+      const request = (hints: string, rest: string): string =>
+        `{"project":"bookshop","targetLocales":["fr-FR"],"context":{"hints":${hints}},${rest}}`;
+      const ODD = ["__proto__", "constructor", "toString", "hasOwnProperty", "", "a"];
+
+      it("reaches the model beside its message", async () => {
+        const each = (say: (index: number) => string): string =>
+          `{${ODD.map((name, index) => `${JSON.stringify(name)}:"${say(index)}"`).join()}}`;
+        const catalog = each((index) => `Message ${index}`);
+        const { status, answer } = await translate(
+          request(
+            each((index) => `Note ${index}`),
+            `"format":"catalog","content":${catalog}`,
+          ),
+        );
+        expect(status, JSON.stringify(answer)).toBe(200);
+        expect(calls).toHaveLength(1);
+        const [{ system = "", segments = [] } = {}] = calls;
+        const sent = segments.map(([id, text]) => [text, new RegExp(`^ {2}"${id}": "(.*)",?$`, "m").exec(system)?.[1]]);
+        expect(sent).toEqual(ODD.map((_, index) => [`Message ${index}`, `Note ${index}`]));
+      });
+
+      it.each(["5", "null", "true", '["Note"]', '{"a":"Note"}'])("is refused when it is %s, like any other", async (hint) => {
+        for (const name of ["__proto__", "a"]) {
+          const { status, answer } = await translate(
+            request(`{"${name}":${hint}}`, `"format":"catalog","content":{"__proto__":"Hello","a":"Hi"}`),
+          );
+          expect([status, answer.code]).toEqual([400, "INVALID_REQUEST"]);
+          expect(answer.error).toContain(`context.hints.${name}: Invalid input: expected string`);
+        }
+        expect(calls).toEqual([]);
+      });
+
+      it.each([
+        ["a catalog without it", `"format":"catalog","content":{"a":"Hello"}`, "INVALID_HINTS"],
+        ["json", `"format":"json","fields":["**"],"content":{"a":"Hello"}`, "INVALID_HINTS"],
+        ["yaml", String.raw`"format":"yaml","fields":["**"],"content":"a: Hello\n"`, "INVALID_HINTS"],
+        ["toml", String.raw`"format":"toml","fields":["**"],"content":"a = \"Hello\"\n"`, "INVALID_HINTS"],
+        ["front matter", String.raw`"format":"markdown","fields":["title"],"content":"---\ntitle: Hello\n---\n\nHi\n"`, "INVALID_HINTS"],
+        ["markdown without front matter", `"format":"markdown","content":"Hello"`, "INVALID_HINTS"],
+        ["text", `"format":"text","content":"Hello"`, "OPTION_NOT_ALLOWED"],
+      ])("is refused in %s", async (_, rest, code) => {
+        for (const name of ["__proto__", "missing"]) {
+          const { status, answer } = await translate(request(`{"${name}":"Note"}`, rest));
+          expect([name, status, answer.code]).toEqual([name, 400, code]);
+        }
+        expect(calls).toEqual([]);
+      });
+    });
+
     it("translates on a full database, where the key's last use can't be saved", async () => {
       const unused = await createKey("translate");
       let full = false;

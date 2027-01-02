@@ -11,7 +11,7 @@ import { ID } from "./parse.js";
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.3.0";
+const API_VERSION = "1.4.0";
 
 type Schema = Record<string, unknown>;
 
@@ -33,7 +33,9 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
   REQUEST_TOO_LARGE: "The request is over a limit, which error names. Send fewer target locales, or split the content.",
   SEGMENT_TOO_LARGE: "One text is too long for one model call. Split the text that error names, or shorten what is sent beside it.",
   TRANSLATION_OFF: "This installation has no model provider.",
-  MODEL_SETTINGS_INVALID: "The saved model settings don't work. Someone who runs the app has to fix them. Nothing was sent to a model.",
+  MODEL_SETTINGS_INVALID:
+    "The saved model settings, or the installation's own model setup, don't work. Someone who runs the app has to fix them. Nothing " +
+    "was sent to a model.",
   GLOSSARY_UNAVAILABLE: "The published glossary can't be read. Nothing was sent to a model.",
   REQUEST_IN_PROGRESS:
     "The first request with this Idempotency-Key still runs. Or it crashed, or its answer couldn't be saved: then, after its " +
@@ -43,14 +45,22 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
     "The first request with this Idempotency-Key finished and was paid for, but a repeat can't get its answer: it was too " +
     "large to keep, or all kept answers together had no room left, or it can't be read back. A new key translates and pays again.",
   DEADLINE_EXCEEDED: "Time ran out before anything was sent to a model, so nothing was paid. Try again later.",
+  CAPACITY_UNAVAILABLE:
+    "No call to a model could start in time: every place for calls is taken, the provider asked to wait, or the app can't tell. " +
+    "Nothing was sent, so nothing was paid. Send the same request again after Retry-After seconds, also with the same Idempotency-Key.",
   CANCELLED: "The caller left before there was a result.",
 };
 
 const RESULT_CODE_MEANINGS: Record<TranslationResultCode, string> = {
-  TRANSLATION_FAILED: "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.",
+  TRANSLATION_FAILED:
+    "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again, also when retryAfterSeconds says when " +
+    "some of the texts may get their turn.",
   DEADLINE_EXCEEDED:
     "Time ran out before any locale had usable text. When error says that the model provider limits how much may be sent to it, or " +
     "that nothing was sent to a model, try again later. Otherwise, or if it keeps happening, send fewer texts or locales at a time.",
+  CAPACITY_UNAVAILABLE:
+    "No locale has usable text, only because no call to a model could start in time. Nothing was sent, so nothing was paid. Send the " +
+    "same request again after Retry-After seconds, also with the same Idempotency-Key.",
   OUTPUT_TOO_LONG: "Every translation is longer than the model may write in one reply. Send shorter texts.",
   INVALID_CONTENT: "No message of the catalog is valid ICU.",
 };
@@ -67,6 +77,9 @@ const PROBLEM_MEANINGS: Record<TranslationProblemCode, string> = {
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply.",
   SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call.",
   DEADLINE_EXCEEDED: "Time ran out before this text was translated.",
+  CAPACITY_UNAVAILABLE:
+    "A call to a model couldn't start in time for this text. When this is the only code a text has in a locale, the text wasn't sent " +
+    "to a model in this request, not even as part of a larger batch. With another code beside it, it may have been sent and paid.",
   PROVIDER_ERROR: "The model provider couldn't answer.",
   STRUCTURE_CHANGED: "The translated document no longer has the structure it was sent with, so the locale has no content.",
   NO_GLOSSARY: "A warning: the release has no glossary for this locale, so none was used.",
@@ -195,6 +208,7 @@ const openCodes = (codes: string[], meanings: Record<string, string>): Schema =>
 });
 
 const requestId = text("The same as the X-Request-Id header.");
+const retryAfterSeconds = { type: "integer", description: "The same as the Retry-After header." };
 
 const flags = {
   ignoreCase: { type: "boolean", description: "Match the term in any capitalisation. Default false." },
@@ -261,6 +275,9 @@ const STATUS_MEANINGS: Record<number, string> = {
   499: "The caller left, so nobody reads this answer.",
   500: "The app couldn't translate. Don't retry blindly: a failed translation may have been paid for.",
   501: "Translation is off.",
+  503:
+    "No call to a model could start in time, so nothing was sent and nothing was paid. Send the same request again after Retry-After " +
+    "seconds, also with the same Idempotency-Key. Only an installation that shares its AI capacity answers this.",
   504:
     "Time ran out before anything was translated. error says whether to send less or to try again later. An answer without " +
     "results ended before any call to a model, so nothing was paid.",
@@ -273,17 +290,23 @@ function translationFailures(statusOf: Record<TranslationRequestErrorCode | Tran
       .sort((a, b) => a - b)
       .map((status) => {
         const codes = Object.entries(statusOf).flatMap(([code, of]) => (of === status ? [code] : []));
+        const isCapacity = status === statusOf.CAPACITY_UNAVAILABLE;
         const refusals = codes.filter((code) => code in REFUSAL_CODES);
         const results = RESULT_CODES.filter((code) => codes.includes(code));
         const schemas = [
           ...(refusals.length === 0
             ? []
-            : [object({ error: text(), code: openCodes(refusals, REFUSAL_CODES), requestId }, ["error", "code", "requestId"])]),
+            : [
+                object(
+                  { error: text(), code: openCodes(refusals, REFUSAL_CODES), requestId, ...(isCapacity ? { retryAfterSeconds } : {}) },
+                  ["error", "code", "requestId"],
+                ),
+              ]),
           ...(results.length === 0 ? [] : [ref("TranslationFailed")]),
           ...(status === 500 ? [ref("Error")] : []),
         ];
         const [only, ...others] = schemas;
-        const retryAfter = status === 409 ? { "Retry-After": { $ref: "#/components/headers/Retry-After" } } : {};
+        const retryAfter = status === 409 || isCapacity ? { "Retry-After": { $ref: "#/components/headers/Retry-After" } } : {};
         const example = status === statusOf.DEADLINE_EXCEEDED ? EXAMPLE_TIMEOUT : undefined;
         const schema = others.length === 0 && only ? only : { anyOf: schemas };
         return [status, answer(STATUS_MEANINGS[status] ?? "", schema, retryAfter, example)];
@@ -402,7 +425,7 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
       headers: {
         "X-Request-Id": { required: true, description: "The app's ID for the request.", schema: { type: "string" } },
         "Retry-After": {
-          description: "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS.",
+          description: "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS and CAPACITY_UNAVAILABLE.",
           schema: { type: "integer" },
         },
       },

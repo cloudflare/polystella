@@ -1,5 +1,6 @@
 import type { ModelPrice } from "@cloudflare/polystella-core";
 
+import type { Capacity } from "../capacity/capacity.js";
 import {
   type ApprovalRequest,
   type Change,
@@ -211,6 +212,11 @@ export interface ConstellationOptions {
   translator?: TranslatorFactory | undefined;
   /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
   translationLimits?: Partial<TranslationLimits> | undefined;
+  /**
+   * Shares the AI's capacity with background work: a translation request then asks for a slot before each of its calls. `nodeCapacity`
+   * on Node, `durableCapacity` with `waitUntil` on Workers. Unset, requests call without asking.
+   */
+  capacity?: Capacity | undefined;
   /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
   waitUntil?: ((work: Promise<unknown>) => void) | undefined;
   /** The most bytes `db` can hold: D1's limit on your plan, or your own on Node. From 80% on, admins see a warning. Unset, nobody does. */
@@ -298,7 +304,11 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   TRANSLATION_FAILED: 500,
   DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
+  CAPACITY_UNAVAILABLE: 503,
 };
+
+const retryAfter = (seconds: number | undefined): Record<string, string> =>
+  seconds === undefined ? {} : { "retry-after": String(seconds) };
 
 /** Built by the first request for it. It is the same for every installation. */
 let openapi: ReturnType<typeof openapiDocument> | undefined;
@@ -1716,7 +1726,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const { stopAt } = callTimes(startedAt, requestLimits);
     if (prices) provider.catalog = (await setUp({ db, snapshots }, stopAt, request.signal, () => prices.priced())).catalog;
     const result = await translateContent(
-      { ...provider, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
+      { ...provider, db, snapshots, capacity: options.capacity, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
       {
         account: caller.account,
         body,
@@ -1727,7 +1737,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         log: (record) => (context.translation = record),
       },
     );
-    const answer = json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+    const answer = json(
+      { requestId: context.requestId, ...result },
+      result.code ? TRANSLATION_STATUS[result.code] : 200,
+      retryAfter(result.code === "CAPACITY_UNAVAILABLE" ? result.retryAfterSeconds : undefined),
+    );
     // Only once the answer is ready, so reading prices can't slow it down.
     if (answer.ok) prices?.refreshWhenDue();
     return answer;
@@ -1755,6 +1769,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     },
     migrated,
     makeTranslators,
+    capacity: options.capacity,
+    modelIds: catalog?.available.map(({ id }) => id) ?? [],
     requestLimits,
     bundle: bundleRoute,
   };
@@ -2044,8 +2060,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     context.translation ??= { code: error.code };
     if (error.cause !== undefined) context.error = errorDetail(error.cause);
     const { message, code, retryAfterSeconds } = error;
-    const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
-    return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
+    const told = code === "CAPACITY_UNAVAILABLE" ? { retryAfterSeconds } : {};
+    return json({ error: message, code, ...told }, TRANSLATION_STATUS[code], retryAfter(retryAfterSeconds));
   }
 
   /** Lets in whom `route` lets in, reads the body, then runs it. */
