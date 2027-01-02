@@ -36,7 +36,7 @@ export interface RecoveryOptions {
  */
 export async function issueRecoveryLink(db: SqlDatabase, options: RecoveryOptions): Promise<string> {
   const email = options.email.trim().toLowerCase();
-  if (!options.admins.some((admin) => admin.trim().toLowerCase() === email)) {
+  if (email === "" || !options.admins.some((admin) => admin.trim().toLowerCase() === email)) {
     throw new Error(`${email} isn't in ADMINS. Only admins can be recovered: add them to ADMINS and restart the app first.`);
   }
   const { origin } = passkeys({ origin: options.origin });
