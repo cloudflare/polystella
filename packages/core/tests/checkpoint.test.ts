@@ -453,6 +453,35 @@ describe("stopping", () => {
     expect([...(result?.outcomes?.values() ?? [])].map(({ attempts }) => attempts)).toEqual([3, 3, 3, 3]);
   });
 
+  it.each(paths)("totals invalid token counts the same when continued, in plain JSON: %s", async (_path, path) => {
+    const reports = [
+      { inputTokens: Number.NaN, outputTokens: 1 },
+      { inputTokens: 20, outputTokens: 2, cachedInputTokens: Number.POSITIVE_INFINITY, reasoningTokens: -1 },
+    ];
+    const run = path({ inputTokenBudget: 25, ...TWO_PER_BATCH });
+    const reporting = () => {
+      const { sent, model } = providers(good);
+      return (modelId: string): Translator => ({
+        modelId,
+        translate: (systemPrompt, userPrompt, signal, onResponse) =>
+          model(modelId).translate(systemPrompt, userPrompt, signal, () => onResponse?.(reports[sent.length - 1] ?? {})),
+      });
+    };
+    const { result: expected, seen } = await process({ run }, reporting(), undefined, Infinity);
+    const totals = [...(expected?.usage ?? [])];
+    expect(totals).toEqual([
+      ["a", { calls: 2, inputTokens: 20, cachedInputTokens: 0, outputTokens: 2, reasoningTokens: 0, unreportedCalls: 1 }],
+    ]);
+    expect(JSON.parse(JSON.stringify(totals))).toStrictEqual(totals);
+
+    for (let stopAt = 1; stopAt <= seen.length; stopAt++) {
+      const model = reporting();
+      const { last } = await process({ run }, model, undefined, stopAt);
+      const { result } = await process({ run }, model, last, Infinity);
+      expect([...(result?.usage ?? [])]).toEqual(totals);
+    }
+  });
+
   it.each(paths)("judges each answer once, so what a validator accepted stays accepted: %s", async (_path, path) => {
     const whole = providers(good);
     const { result: expected, seen } = await process({ run: path({ validator: moodyValidator() }) }, whole.model, undefined, Infinity);

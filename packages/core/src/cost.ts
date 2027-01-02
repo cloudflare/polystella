@@ -1,3 +1,4 @@
+import { isCount } from "./is-count.js";
 import type { ProviderResponseInfo } from "./translator.js";
 
 /** A model's list price in USD per million tokens. */
@@ -15,7 +16,7 @@ export interface TokenUsage {
   cachedInputTokens: number;
   outputTokens: number;
   reasoningTokens: number;
-  /** Calls whose reply reported no token counts, such as timeouts. Their cost is unknown. */
+  /** Calls without a usable input and output token count, such as timeouts. Their cost is unknown. */
   unreportedCalls: number;
 }
 
@@ -26,14 +27,14 @@ export function emptyTokenUsage(): TokenUsage {
 /** Adds one model call; `info` is what the provider reported, or `undefined` when it reported nothing. */
 export function addTokenUsage(usage: TokenUsage, info: ProviderResponseInfo | undefined): void {
   usage.calls += 1;
-  if (info?.inputTokens === undefined || info.outputTokens === undefined) {
+  if (!isCount(info?.inputTokens) || !isCount(info.outputTokens)) {
     usage.unreportedCalls += 1;
     return;
   }
   usage.inputTokens += info.inputTokens;
-  usage.cachedInputTokens += Math.min(info.cachedInputTokens ?? 0, info.inputTokens);
+  usage.cachedInputTokens += Math.min(isCount(info.cachedInputTokens) ? info.cachedInputTokens : 0, info.inputTokens);
   usage.outputTokens += info.outputTokens;
-  usage.reasoningTokens += info.reasoningTokens ?? 0;
+  usage.reasoningTokens += isCount(info.reasoningTokens) ? info.reasoningTokens : 0;
 }
 
 export function mergeTokenUsage(into: TokenUsage, from: TokenUsage): void {

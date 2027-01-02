@@ -1,4 +1,5 @@
 import { IncompleteReplyError } from "../incomplete-reply.js";
+import { isCount } from "../is-count.js";
 import type { ProviderErrorKind } from "../provider-error.js";
 import type { ProviderResponseInfo, Translator } from "../translator.js";
 
@@ -119,7 +120,7 @@ function responseInfo(data: unknown): ProviderResponseInfo {
   const usage = property(data, "usage");
   const count = (key: string): number | undefined => {
     const value = property(usage, key);
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    return isCount(value) ? value : undefined;
   };
   const input = count("input_tokens");
   const output = count("output_tokens");

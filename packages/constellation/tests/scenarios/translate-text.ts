@@ -1241,6 +1241,20 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(answer.usage).not.toHaveProperty("estimatedCostUsd");
     });
 
+    it("treats invalid token counts from a translator as not reported", async () => {
+      provider = (call) => {
+        call.report({ inputTokens: Number.NaN, outputTokens: 10 });
+        return reply({ ...call, report: () => undefined });
+      };
+      const { answer, record } = await translate({ content: "Hello", targetLocales: ["fr-FR"] });
+      const usages = [answer.usage, locale(answer, "fr-FR").usage, record.translation?.usage];
+      for (const usage of usages) {
+        expect(usage).toMatchObject({ calls: 1, inputTokens: 0, outputTokens: 0, complete: false });
+        expect(usage).not.toHaveProperty("estimatedCostUsd");
+      }
+      expect(JSON.stringify(usages)).not.toContain("null");
+    });
+
     it("lets the other batches finish when one is refused for good before they answer", async () => {
       const long = "word ".repeat(2000).trim();
       provider = async (call) => {

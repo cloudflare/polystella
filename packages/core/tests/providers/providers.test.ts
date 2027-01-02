@@ -1,4 +1,12 @@
-import { EMPTY_GLOSSARY, PermanentProviderError, translateBatch } from "../../src/index.js";
+import {
+  addTokenUsage,
+  EMPTY_GLOSSARY,
+  emptyTokenUsage,
+  PermanentProviderError,
+  translateBatch,
+  type ProviderResponseInfo,
+  type Translator,
+} from "../../src/index.js";
 import { getEventListeners } from "node:events";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -396,6 +404,115 @@ describe("Workers AI model prices", () => {
       reported.push(info),
     );
     expect(reported).toEqual([{ inputTokens: 100, cachedInputTokens: 64, outputTokens: 5 }]);
+  });
+});
+
+describe("invalid token counts from a provider", () => {
+  // `1e999` parses to Infinity. JSON has no NaN, so the binding's object gets one from the "NaN" string.
+  const INVALID = ["-1", "null", '"5"', "1e999", '"NaN"'];
+  type Counts = Record<"input" | "output" | "first" | "second", string>;
+  const without = (info: ProviderResponseInfo, field: keyof ProviderResponseInfo) =>
+    Object.fromEntries(Object.entries(info).filter(([name]) => name !== field));
+
+  async function report(translator: Translator): Promise<ProviderResponseInfo> {
+    let reported: ProviderResponseInfo = {};
+    await translator.translate("s", "u", undefined, (info) => (reported = info));
+    return reported;
+  }
+
+  const workersUsage = {
+    prompt_tokens: ({ input, output, first, second }: Counts) =>
+      `{"prompt_tokens":${input},"completion_tokens":${output},"prompt_tokens_details":{"cached_tokens":${first}},"completion_tokens_details":{"reasoning_tokens":${second}}}`,
+    input_tokens: ({ input, output, first, second }: Counts) =>
+      `{"input_tokens":${input},"output_tokens":${output},"input_tokens_details":{"cached_tokens":${first}},"output_tokens_details":{"reasoning_tokens":${second}}}`,
+  };
+  const workersTransports = {
+    HTTP: (usage: string) =>
+      report(createWorkersHttp(makeFetchStub({}, { rawText: `{"success":true,"result":{"response":"OK","usage":${usage}}}` }))),
+    binding: (usage: string) => {
+      const run = async () => ({
+        response: "OK",
+        usage: JSON.parse(usage, (_key, value: unknown) => (value === "NaN" ? Number.NaN : value)) as unknown,
+      });
+      return report(createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 10, run }));
+    },
+  };
+
+  describe.each(Object.entries(workersTransports))("over Workers AI %s", (_transport, send) => {
+    it.each(Object.entries(workersUsage))("leaves out only the invalid count, from %s", async (_shape, usage) => {
+      const valid = { input: "40", output: "7", first: "30", second: "3" };
+      const info = { inputTokens: 40, outputTokens: 7, cachedInputTokens: 30, reasoningTokens: 3 };
+      const fields = [
+        ["input", "inputTokens", 1],
+        ["output", "outputTokens", 1],
+        ["first", "cachedInputTokens", 0],
+        ["second", "reasoningTokens", 0],
+      ] as const;
+      for (const [count, field, unreportedCalls] of fields) {
+        for (const invalid of INVALID) {
+          const reported = await send(usage({ ...valid, [count]: invalid }));
+          const total = emptyTokenUsage();
+          addTokenUsage(total, reported);
+          expect(reported, `${field} ${invalid}`).toStrictEqual(without(info, field));
+          expect(total.unreportedCalls, `${field} ${invalid}`).toBe(unreportedCalls);
+        }
+      }
+      await expect(send(usage({ input: "0", output: "0", first: "0", second: "0" }))).resolves.toStrictEqual({
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+      });
+    });
+  });
+
+  const anthropicTransports = {
+    plain: (usage: string) => {
+      const rawText = `{"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":${usage}}`;
+      const fetchImpl = makeFetchStub({}, { rawText });
+      return report(createAnthropicTranslator({ apiKey: "k", modelId: "claude-test", maxTokens: 10, fetchImpl }));
+    },
+    streamed: (usage: string) => {
+      const events = [
+        `{"type":"message_start","message":{"usage":${usage}}}`,
+        `{"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}`,
+        `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+        `{"type":"message_stop"}`,
+      ];
+      const body = events.map((data) => `data: ${data}\n\n`).join("");
+      const fetchImpl = async () => new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+      return report(
+        createAnthropicTranslator({ apiKey: "k", modelId: "claude-test", maxTokens: 10, firstTokenTimeoutMs: 1000, fetchImpl }),
+      );
+    },
+  };
+
+  it.each(Object.entries(anthropicTransports))("leaves out only the invalid count, from a %s Anthropic reply", async (_name, send) => {
+    const usage = ({ input, output, first, second }: Counts) =>
+      `{"input_tokens":${input},"output_tokens":${output},"cache_read_input_tokens":${first},"cache_creation_input_tokens":${second}}`;
+    const valid = { input: "10", output: "5", first: "70", second: "20" };
+    const finishReason = "end_turn";
+    const info = { finishReason, inputTokens: 100, outputTokens: 5, cachedInputTokens: 70 };
+    const fields = [
+      ["input", without(info, "inputTokens"), 1],
+      ["output", without(info, "outputTokens"), 1],
+      ["first", { finishReason, inputTokens: 30, outputTokens: 5 }, 0],
+      ["second", { ...info, inputTokens: 80 }, 0],
+    ] as const;
+    for (const [count, expected, unreportedCalls] of fields) {
+      for (const invalid of INVALID) {
+        const reported = await send(usage({ ...valid, [count]: invalid }));
+        const total = emptyTokenUsage();
+        addTokenUsage(total, reported);
+        expect(reported, `${count} ${invalid}`).toStrictEqual(expected);
+        expect(total.unreportedCalls, `${count} ${invalid}`).toBe(unreportedCalls);
+      }
+    }
+    await expect(send(usage({ input: "0", output: "0", first: "0", second: "0" }))).resolves.toStrictEqual({
+      finishReason,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
   });
 });
 
