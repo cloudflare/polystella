@@ -417,7 +417,7 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-function Delivery({ project }: { project: Project }) {
+export function Delivery({ project }: { project: Project }) {
   const { server } = useStore();
   const published = server.workspace.projects[project.id];
 
@@ -480,7 +480,7 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
   const latest = latestRelease(server.releases, project.id, source.id);
   const serving = pin ?? latest;
   const newer = pin === null ? [] : releases.filter((r) => r.number > pin);
-  const url = `${location.origin}/glossaries/${project.id}/${source.id}.json`;
+  const url = `${location.origin}/api/v1/glossaries/${project.id}/${source.id}`;
   const label = sourceLabel(project, source.id);
   const setPin = (release: number | null) => void act(`/api/projects/${project.id}/pin`, { source: source.id, release });
   const readers = bundleReaders(server.serviceAccounts, project.id, source.id, server.retiredSources);
@@ -545,7 +545,7 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
       </p>
       <ClipboardText size="sm" text={url} />
       <p className="mt-1 text-xs text-kumo-subtle">
-        Add <code>@12</code> before <code>.json</code> for an exact release.
+        Add <code>/releases/12</code> at the end for an exact release.
       </p>
       <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <p className="mt-3 mb-1.5 text-sm font-medium">Fetch from a build</p>

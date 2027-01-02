@@ -6,6 +6,7 @@ import { defineCapacityScenario } from "../../packages/constellation/tests/scena
 import { startInWorkerd } from "./capacity-world.js";
 
 const DAY_MS = 86_400_000;
+const LOCALE = { jobId: "job", locale: "pt-PT" };
 
 // Every step is a call to the object, and a busy CI machine takes ten times as long.
 vi.setConfig({ testTimeout: 60_000 });
@@ -20,7 +21,7 @@ defineCapacityScenario(startInWorkerd, "in workerd", 10);
 describe("the capacity object", () => {
   it("sets its alarm again when it went off early", async () => {
     const object = (await startInWorkerd({ slots: 3 })).object();
-    const call = { pool: "model", project: "bookshop", tokens: 1, jobId: "job" };
+    const call = { model: "model", project: "bookshop", tokens: 1, jobId: "job" };
     const running = await object.acquireBackground({ ...call, locale: "pt-PT" });
     await object.acquireBackground({ ...call, locale: "fr-FR" });
     const alarm = () => runInDurableObject(object, (_, { storage }) => storage.getAlarm());
@@ -37,7 +38,7 @@ describe("the capacity object", () => {
     ["its alarm", "setAlarm", "", ["next pt-PT"]],
   ])("never exceeds a limit when only %s isn't saved", async (_, method, key, woken) => {
     const world = await startInWorkerd({ slots: 3 });
-    const call = { pool: "model", project: "bookshop", tokens: 1 };
+    const call = { model: "model", project: "bookshop", tokens: 1 };
     const next = { ...call, jobId: "next", locale: "pt-PT" };
     const running = await world.capacity.acquireBackground({ ...call, jobId: "running", locale: "pt-PT" });
     if (!running.granted) throw new Error("no permit");
@@ -62,7 +63,7 @@ describe("a long line", () => {
     await world.capacity.pause();
     for (let index = 0; index < 300; index += 1) {
       const jobId = `${index} ${"x".repeat(1_000)}`;
-      await world.capacity.acquireBackground({ pool: "model", project: "bookshop", tokens: 1, jobId, locale: "pt-PT" });
+      await world.capacity.acquireBackground({ model: "model", project: "bookshop", tokens: 1, jobId, locale: "pt-PT" });
     }
     const saved = await runInDurableObject(world.object(), (_, { storage }) => storage.get("state"));
     expect(JSON.stringify(saved).length).toBeGreaterThan(256 * 1_024);
@@ -79,8 +80,42 @@ describe("the way to the capacity object", () => {
     expect((await other.status()).pausedSince).toBe(Date.now());
   });
 
+  it.each(["immediate", "background"] as const)("gives a slot back that is granted after nobody waits for it: %s", async (kind) => {
+    const { capacity } = await startInWorkerd({});
+    const { promise: isLate, resolve: arrive } = Promise.withResolvers<void>();
+    const slow = durableCapacity({
+      getByName: () => ({
+        ...capacity,
+        acquireImmediate: (call) => capacity.acquireImmediate(call).then((answer) => isLate.then(() => answer)),
+        acquireBackground: (call) => capacity.acquireBackground(call).then((answer) => isLate.then(() => answer)),
+      }),
+    });
+    const inUse = async () => (await capacity.status()).inUse[kind];
+    const call = { model: "model", project: "bookshop", tokens: 1 };
+    const asked = kind === "immediate" ? slow.acquireImmediate({ ...call, waitMs: 5_000 }) : slow.acquireBackground({ ...call, ...LOCALE });
+    const refused = expect(asked).rejects.toMatchObject({ name: "CapacityUnavailableError" });
+    expect(await inUse()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await refused;
+    arrive();
+    await vi.waitFor(async () => expect(await inUse()).toBe(0));
+  });
+
+  it("takes no permit from an object of before calls named a model, which checked no pool's limits, and gives it back", async () => {
+    const released: string[] = [];
+    const { capacity } = await startInWorkerd({});
+    const answer = async () => ({ granted: true, permit: { id: "old", pool: undefined, expiresAt: Date.now() + 165_000 } }) as never;
+    const release = async ({ id }: { id: string }) => released.push(id) > 0;
+    const old = durableCapacity({ getByName: () => ({ ...capacity, acquireImmediate: answer, acquireBackground: answer, release }) });
+    const call = { model: "model", project: "bookshop", tokens: 1 };
+    const unavailable = { name: "CapacityUnavailableError", retriable: true };
+    await expect(old.acquireImmediate({ ...call, waitMs: 0 })).rejects.toMatchObject(unavailable);
+    await expect(old.acquireBackground({ ...call, ...LOCALE })).rejects.toMatchObject(unavailable);
+    expect(released).toEqual(["old", "old"]);
+  });
+
   it("ends in a clear, retriable error when nobody answers", async () => {
-    const call = { pool: "model", project: "bookshop", tokens: 1 };
+    const call = { model: "model", project: "bookshop", tokens: 1 };
     const unavailable = { name: "CapacityUnavailableError", retriable: true };
     const broken = durableCapacity({
       getByName() {
@@ -88,7 +123,7 @@ describe("the way to the capacity object", () => {
       },
     });
     await expect(broken.acquireBackground({ ...call, jobId: "job", locale: "pt-PT" })).rejects.toMatchObject(unavailable);
-    await expect(broken.release({ id: "permit", pool: "model" })).rejects.toMatchObject(unavailable);
+    await expect(broken.release({ id: "permit", model: "model" })).rejects.toMatchObject(unavailable);
 
     const silent = durableCapacity({ getByName: () => ({ ...broken, acquireImmediate: () => new Promise(() => undefined) }) });
     const waiting = expect(silent.acquireImmediate({ ...call, waitMs: 5_000 })).rejects.toMatchObject(unavailable);

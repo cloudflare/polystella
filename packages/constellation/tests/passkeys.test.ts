@@ -11,6 +11,7 @@ import { type SqlDatabase, createConstellation, memorySnapshots, passkeys } from
 import { migrate } from "../src/server/sql.js";
 import { readingEverything } from "./fixtures.js";
 import { Authenticator, type Options, encode } from "./scenarios/authenticator.js";
+import { defineSessionCookieScenario } from "./scenarios/session-cookie.js";
 
 const ORIGIN = "https://glossary.test";
 const ADMIN = "inger@example.com";
@@ -30,6 +31,20 @@ const makeApp = (origin = ORIGIN) => {
 };
 
 beforeEach(() => makeApp());
+
+defineSessionCookieScenario(
+  {
+    createConstellation,
+    passkeys,
+    storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }),
+    // Node puts each header byte in one character, so an em space sent as UTF-8 arrives as three.
+    otherSpaces: [
+      ["a no-break space", "\u00a0"],
+      ["an em space", "\u00e2\u0080\u0083"],
+    ],
+  },
+  "on Node",
+);
 
 async function call(method: string, path: string, body?: unknown, cookie?: string) {
   const response = await app.fetch(
@@ -571,6 +586,10 @@ describe("operator recovery", () => {
     await setUp();
     const before = { links: await rows("recovery_links"), events: await rows("events") };
     await expect(issueRecoveryLink(db, { ...recoveryOptions, email: OTHER })).rejects.toThrow("isn't in ADMINS");
+    for (const email of ["", " "]) {
+      const admins = [ADMIN, "", " "];
+      await expect(issueRecoveryLink(db, { ...recoveryOptions, admins, email })).rejects.toThrow("isn't in ADMINS");
+    }
     await expect(issueRecoveryLink(db, { ...recoveryOptions, email: ADMIN, origin: "http://glossary.test" })).rejects.toThrow("https");
     expect({ links: await rows("recovery_links"), events: await rows("events") }).toEqual(before);
 

@@ -92,6 +92,21 @@ describe("packages/constellation web app", () => {
   });
 });
 
+describe("packages/constellation routing", () => {
+  it("uses Hono in routing.ts alone, without its validators, middleware or client", async () => {
+    const root = join(ROOT, "packages/constellation");
+    const files = (await Promise.all(["src", "ui/src", "template"].map((folder) => listTypeScriptFiles(join(root, folder))))).flat();
+    const imports = await Promise.all(
+      files.map(async (file) =>
+        collectModuleReferences(await readFile(file, "utf8"), file)
+          .filter(({ specifier }) => /^@?hono\b/.test(specifier))
+          .map(({ specifier, runtime }) => `${relative(root, file)}: ${runtime ? "" : "type "}${specifier}`),
+      ),
+    );
+    expect(imports.flat().sort()).toEqual(["src/server/routing.ts: hono/tiny", "src/server/routing.ts: type hono"]);
+  });
+});
+
 describe("packages/constellation entry points", () => {
   it("need the Workers runtime only in /cloudflare/jobs", async () => {
     const root = join(ROOT, "packages/constellation");

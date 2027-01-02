@@ -35,7 +35,7 @@ export function closed(node: unknown): unknown {
 }
 
 const PATHS = Object.entries(DOCUMENT.paths).map(([template, operations]) => ({
-  pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/@.]+")}$`),
+  pattern: new RegExp(`^${template.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`),
   operations,
 }));
 

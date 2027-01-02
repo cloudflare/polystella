@@ -570,6 +570,55 @@ describe("how much a request may hold", () => {
     }
   });
 
+  describe.each(["markdown", "mdx"])("front matter in %s", (format) => {
+    const page = (front: string) => `---\n${front}\n---\n\nBody\n`;
+    const selected = { format, fields: ["title", "tags", "more", "missing"] };
+    const TAGS = "title: Hi\ntags: [new, sale]";
+
+    it("gives its texts, and isn't needed", () => {
+      const front = 'title: Hi\ndescription: A shop\ntags: [new, sale]\n"quoted key": Quoted\na.b: Dotted';
+      const extra = { format, fields: ["title", "description", "tags", '["quoted key"]', '["a.b"]'] };
+      expect(texts(page(front), extra)).toEqual(["Body", "Hi", "A shop", "new", "sale", "Quoted", "Dotted"]);
+      expect(texts("Body\n", extra)).toEqual(["Body"]);
+    });
+
+    it.each<["depth" | "values", number, string, string]>([
+      // A list in a field is as deep as front matter gets.
+      ["depth", 2, TAGS, "INVALID_CONTENT"],
+      // All selected fields count together, and an alias in full.
+      ["values", 5, TAGS, "REQUEST_TOO_LARGE"],
+      ["values", 8, "title: Hi\ntags: &tags [new, sale]\nmore: *tags", "REQUEST_TOO_LARGE"],
+    ])("gets the same checks as other content, before its texts are read: %s of %i", (name, most, front, expected) => {
+      expect(texts(page(front), selected, limited({ [name]: most }))).toContain("sale");
+      const extractSegments = vi.spyOn(markdownAdapter, "extractSegments");
+      try {
+        const over = limited({ [name]: most - 1 });
+        const refused = refusal(request(page(front), selected), over);
+        expect(refused.code).toBe(expected);
+        expect(refused).toEqual(refusal(request(front, { format: "yaml", fields: ["**"] }), over));
+        expect(extractSegments).not.toHaveBeenCalled();
+      } finally {
+        extractSegments.mockRestore();
+      }
+    });
+
+    it.each([
+      ["INVALID_CONTENT", /\(line 3\)/, "title: Hi\nmenu: ]"],
+      ["INVALID_FIELDS", /title holds nested values/, "title: {main: Open}"],
+      ["INVALID_CONTENT", /at "day" that can't be written back/, "title: Hi\nday: !!timestamp 2026-01-02"],
+    ])("keeps its other refusals over a limit: %s %s", (expected, message, front) => {
+      const refused = refusal(request(page(front), selected), limited({ depth: 1, values: 1 }));
+      expect(refused).toEqual({ code: expected, message: expect.stringMatching(message) });
+      expect(refused).toEqual(refusal(request(page(front), selected)));
+    });
+
+    it("counts only its selected fields, and isn't read without any", () => {
+      const front = "title: Hi\nmenu: {main: {label: Open}}";
+      expect(texts(page(front), { format, fields: ["title"] }, limited({ depth: 1, values: 2 }))).toEqual(["Body", "Hi"]);
+      expect(texts(page(front), { format }, limited({ depth: 1, values: 1 }))).toEqual(["Body"]);
+    });
+  });
+
   it("takes keys of 2,000,000 characters in all, and refuses one more", () => {
     // A blank message and a value that isn't selected have a key too, but no name in an answer.
     const keys = (length: number) => ({ ["k".repeat(length - 1)]: "", t: "Hi" });

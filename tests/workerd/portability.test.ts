@@ -650,7 +650,7 @@ describe("constellation in workerd", () => {
     const token = ((await created.json()) as { key: { secret: string } }).key.secret;
 
     const bundle = await app.fetch(
-      new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
+      new Request("https://example.test/api/v1/glossaries/blog/default", { headers: { authorization: `Bearer ${token}` } }),
     );
     const sent = await bundle.json();
     expect(sent).toEqual({

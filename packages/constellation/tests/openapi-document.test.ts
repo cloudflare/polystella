@@ -57,8 +57,8 @@ describe("the OpenAPI document", () => {
     for (const [method, template, path, status] of [
       ["post", "/api/v1/translate", "/api/v1/translate", 200],
       ["post", "/api/v1/translate", "/api/v1/translate", 504],
-      ["get", "/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json", 200],
-      ["get", "/glossaries/{project}/{source}@{release}.json", "/glossaries/bookshop/default@3.json", 200],
+      ["get", "/api/v1/glossaries/{project}/{source}", "/api/v1/glossaries/bookshop/default", 200],
+      ["get", "/api/v1/glossaries/{project}/{source}/releases/{release}", "/api/v1/glossaries/bookshop/default/releases/3", 200],
     ] as const) {
       const operation = paths[template]?.[method];
       const example = operation?.responses[status]?.content["application/json"].example;

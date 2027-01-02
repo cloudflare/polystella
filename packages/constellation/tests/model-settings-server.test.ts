@@ -239,7 +239,7 @@ describe("model settings routes", () => {
     const { secret } = account.key as { secret: string };
     const bundle = async () => {
       const response = await app.fetch(
-        new Request("https://constellation.test/glossaries/blog/default.json", {
+        new Request("https://constellation.test/api/v1/glossaries/blog/default", {
           headers: { authorization: `Bearer ${secret}` },
         }),
       );
