@@ -5,13 +5,15 @@ import {
   type CapacityAnswer,
   type CapacityLimits,
   type CapacityStatus,
+  type CheckedLimits,
   CapacityUnavailableError,
   type ImmediateCall,
   LONGEST_TIMER_MS,
   type Permit,
   type WaitingLocale,
-  capacityLimits,
   checkCall,
+  checkLimits,
+  sendableLimits,
 } from "./capacity.js";
 import { type CapacityChanges, CapacityDecisions, type LoadedCapacity } from "./decisions.js";
 
@@ -39,7 +41,8 @@ export interface CapacityOptions {
  * anything fails it forgets what it had in memory, whether or not the save got through, and starts again from what was saved.
  */
 export class CapacityCoordinator implements Capacity {
-  readonly #limits: CapacityLimits;
+  readonly #ownLimits: Partial<CapacityLimits>;
+  readonly #limits: CheckedLimits;
   readonly #store: CapacityStore;
   readonly #wake: CapacityOptions["wake"];
   #decisions: CapacityDecisions | undefined;
@@ -48,8 +51,9 @@ export class CapacityCoordinator implements Capacity {
   readonly #waiting = new Set<(error: Error) => void>();
   #timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor({ limits, wake, store }: CapacityOptions & { store: CapacityStore }) {
-    this.#limits = capacityLimits(limits);
+  constructor({ limits = {}, wake, store }: CapacityOptions & { store: CapacityStore }) {
+    this.#ownLimits = limits;
+    this.#limits = checkLimits(limits);
     this.#store = store;
     this.#wake = wake;
   }
@@ -79,12 +83,12 @@ export class CapacityCoordinator implements Capacity {
     return this.#run((decisions) => decisions.leave(locale));
   }
 
-  async renew(permit: Pick<Permit, "id" | "pool">, tokens: number, last: CallReport = {}): Promise<CapacityAnswer> {
+  async renew(permit: Pick<Permit, "id" | "model">, tokens: number, last: CallReport = {}): Promise<CapacityAnswer> {
     checkCall({ tokens });
     return this.#run((decisions, now) => decisions.renew(permit, tokens, last, now));
   }
 
-  release(permit: Pick<Permit, "id" | "pool">, last: CallReport = {}): Promise<boolean> {
+  release(permit: Pick<Permit, "id" | "model">, last: CallReport = {}): Promise<boolean> {
     return this.#run((decisions, now) => decisions.release(permit, last, now));
   }
 
@@ -97,7 +101,10 @@ export class CapacityCoordinator implements Capacity {
   }
 
   status(): Promise<CapacityStatus> {
-    return this.#run((decisions, now) => decisions.status(now));
+    return this.#run((decisions, now) => ({
+      limits: sendableLimits(this.#ownLimits) as Partial<CapacityLimits>,
+      ...decisions.status(now),
+    }));
   }
 
   /** Gives out what became free by time alone. */

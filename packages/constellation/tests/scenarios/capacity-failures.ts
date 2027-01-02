@@ -2,7 +2,16 @@
 // source with SQLite, and tests/workerd/capacity-failures.test.ts on the built package with its Durable Object.
 import { describe, expect, it } from "vitest";
 
-import type { Call, CallReport, CapacityAnswer, CapacityLimits, Permit } from "../../src/capacity/capacity.js";
+import {
+  type Call,
+  type CallKind,
+  type CallReport,
+  type CapacityAnswer,
+  type CapacityLimits,
+  type Permit,
+  type PoolLimits,
+  checkLimits,
+} from "../../src/capacity/capacity.js";
 import { randomFrom } from "../fixtures.js";
 import type { CapacityWorld, StartCapacity } from "./capacity.js";
 
@@ -12,6 +21,7 @@ const HOUR = 60 * MINUTE;
 const PERMIT_MS = 165 * SECOND;
 const MODEL = "workers-ai/model-a/main-key";
 const OTHER_MODEL = "workers-ai/model-b/main-key";
+const THIRD_MODEL = "workers-ai/model-c/main-key";
 const UNAVAILABLE = { name: "CapacityUnavailableError", retriable: true };
 
 export function defineCapacityFailureScenario(start: StartCapacity, where: string, seeds: number): void {
@@ -22,10 +32,10 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
       world = await start(limits);
     };
     const user = (call: Partial<Call> & { waitMs?: number } = {}) =>
-      world.capacity.acquireImmediate({ pool: MODEL, project: "bookshop", tokens: 1, waitMs: 0, ...call });
+      world.capacity.acquireImmediate({ model: MODEL, project: "bookshop", tokens: 1, waitMs: 0, ...call });
     const background = (who: string, call: Partial<Call> = {}) => {
       const [jobId = "", locale = "pt-PT"] = who.split(" ");
-      return world.capacity.acquireBackground({ pool: MODEL, project: `project of ${jobId}`, tokens: 1, jobId, locale, ...call });
+      return world.capacity.acquireBackground({ model: MODEL, project: `project of ${jobId}`, tokens: 1, jobId, locale, ...call });
     };
     const granted = async (answer: Promise<CapacityAnswer>): Promise<Permit> => {
       const result = await answer;
@@ -54,14 +64,14 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         await begin({ pools });
         const answers = await Promise.all(
           Array.from({ length: 50 }, (_, index) => [
-            background(`job${index}`, { pool: index % 2 ? MODEL : OTHER_MODEL, tokens: 100 }),
-            background(`late${index}`, { pool: index % 2 ? OTHER_MODEL : MODEL, tokens: 100 }),
+            background(`job${index}`, { model: index % 2 ? MODEL : OTHER_MODEL, tokens: 100 }),
+            background(`late${index}`, { model: index % 2 ? OTHER_MODEL : MODEL, tokens: 100 }),
           ]).flat(),
         );
         const turns = yes(answers);
         expect(turns.length).toBeLessThanOrEqual(6);
         expect(new Set(turns.map(({ id }) => id)).size).toBe(turns.length);
-        await permits(2, (index) => user({ pool: index ? MODEL : OTHER_MODEL, tokens: 100 }));
+        await permits(2, (index) => user({ model: index ? MODEL : OTHER_MODEL, tokens: 100 }));
         expect((await inUse()).immediate).toBe(2);
       });
 
@@ -132,12 +142,12 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
           const random = randomFrom(seed);
           await begin(limits);
           let held: Permit[] = [];
-          const asked: { pool: string; at: number; tokens: number }[] = [];
+          const asked: { model: string; at: number; tokens: number }[] = [];
           for (let event = 0; event < 150; event += 1) {
-            const pool = random(2) ? MODEL : OTHER_MODEL;
+            const model = random(2) ? MODEL : OTHER_MODEL;
             const dice = random(100);
             if (dice < 40) {
-              const answer = await background(`j${random(5)} l${random(3)}`, { pool, tokens: 1 + random(900), project: `p${random(3)}` });
+              const answer = await background(`j${random(5)} l${random(3)}`, { model, tokens: 1 + random(900), project: `p${random(3)}` });
               if (answer.granted) {
                 held.push(answer.permit);
                 turns += 1;
@@ -152,13 +162,13 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
               await release(permit);
             } else if (dice < 85) {
               const tokens = 1 + random(400);
-              const recent = asked.filter((call) => call.pool === pool && call.at > Date.now() - MINUTE - 5 * SECOND);
-              const most = share[pool] as { requests: number; tokens: number };
+              const recent = asked.filter((call) => call.model === model && call.at > Date.now() - MINUTE - 5 * SECOND);
+              const most = share[model] as { requests: number; tokens: number };
               const isWithin = recent.length < most.requests && recent.reduce((sum, call) => sum + call.tokens, 0) + tokens <= most.tokens;
               if (!isWithin) continue;
-              const answer = await user({ pool, tokens });
+              const answer = await user({ model, tokens });
               expect(answer, `seed ${seed}, event ${event}: a user within the share`).toMatchObject({ granted: true });
-              asked.push({ pool, at: Date.now(), tokens });
+              asked.push({ model, at: Date.now(), tokens });
               users += 1;
               await release((answer as { permit: Permit }).permit);
             } else if (dice < 88) {
@@ -372,15 +382,15 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
 
       it("never frees another permit or closes another pool, also with the wrong pool or an unknown id", async () => {
         await begin();
-        const held = await permits(8, (index) => user({ pool: index % 2 ? MODEL : OTHER_MODEL }));
+        const held = await permits(8, (index) => user({ model: index % 2 ? MODEL : OTHER_MODEL }));
         const first = held[0] as Permit;
         expect(await release({ ...first, id: `${first.id}x` })).toBe(false);
         expect(await inUse()).toEqual({ immediate: 8, background: 0 });
-        expect(await release({ ...first, pool: MODEL }, { retryAfterMs: MINUTE })).toBe(true);
+        expect(await release({ ...first, model: MODEL }, { retryAfterMs: MINUTE })).toBe(true);
         expect(await release(first)).toBe(false);
         expect((await inUse()).immediate).toBe(7);
-        expect(await user({ pool: OTHER_MODEL })).toMatchObject({ granted: false, reason: "provider" });
-        await granted(user({ pool: MODEL }));
+        expect(await user({ model: OTHER_MODEL })).toMatchObject({ granted: false, reason: "provider" });
+        await granted(user({ model: MODEL }));
         for (const permit of held.slice(1)) expect(await release(permit)).toBe(true);
       });
 
@@ -389,7 +399,7 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         const turn = await granted(background("job"));
         await granted(world.capacity.renew(turn, 1));
         await granted(world.capacity.renew(turn, 1));
-        const answer = await world.capacity.renew({ ...turn, pool: OTHER_MODEL }, 1);
+        const answer = await world.capacity.renew({ ...turn, model: OTHER_MODEL }, 1);
         expect(answer).toMatchObject({ granted: false });
       });
 
@@ -402,8 +412,8 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
     });
 
     describe("a provider's wait", () => {
-      const closed = async (ms: number, pool = MODEL): Promise<void> => {
-        expect(await user({ pool })).toEqual({ granted: false, reason: "provider", retryAfterMs: ms });
+      const closed = async (ms: number, model = MODEL): Promise<void> => {
+        expect(await user({ model })).toEqual({ granted: false, reason: "provider", retryAfterMs: ms });
       };
 
       it("that a turn reports with its next call stops that call and everybody else's, also after a restart", async () => {
@@ -412,7 +422,7 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         expect(await world.capacity.renew(turn, 1, { retryAfterMs: MINUTE })).toMatchObject({ granted: false, reason: "provider" });
         await world.restart();
         await closed(MINUTE);
-        await granted(user({ pool: OTHER_MODEL }));
+        await granted(user({ model: OTHER_MODEL }));
         expect(await release(turn)).toBe(true);
       });
 
@@ -440,14 +450,14 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         const report = await granted(user());
         const running = await granted(background("running"));
         await background("next");
-        await background("elsewhere", { pool: OTHER_MODEL });
+        await background("elsewhere", { model: OTHER_MODEL });
         await release(running);
         expect(world.woken).toEqual(["next pt-PT"]);
         await release(report, { retryAfterMs: HOUR });
         expect(await background("next")).toMatchObject({ granted: false, reason: "provider" });
         await world.advance(10 * SECOND);
         expect(world.woken).toContain("elsewhere pt-PT");
-        await release(await granted(background("elsewhere", { pool: OTHER_MODEL })));
+        await release(await granted(background("elsewhere", { model: OTHER_MODEL })));
         const wakesBefore = world.woken.length;
         await world.advance(HOUR);
         expect(world.woken.slice(wakesBefore)).toContain("next pt-PT");
@@ -531,13 +541,13 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
       });
 
       it("for a full pool holds up nobody who wants another one", async () => {
-        await begin({ pools: { [MODEL]: { callsAtOnce: 4 } } });
+        await begin({ pools: { [MODEL]: { callsAtOnce: 4 }, [OTHER_MODEL]: {} } });
         const held = await permits(4, () => user());
         const waiting = watched(user({ waitMs: MINUTE }));
         await status();
-        await granted(user({ pool: OTHER_MODEL }));
-        await granted(user({ pool: OTHER_MODEL, waitMs: SECOND }));
-        await granted(background("job", { pool: OTHER_MODEL }));
+        await granted(user({ model: OTHER_MODEL }));
+        await granted(user({ model: OTHER_MODEL, waitMs: SECOND }));
+        await granted(background("job", { model: OTHER_MODEL }));
         await release(held[0] as Permit);
         await status();
         expect(waiting.answer).toMatchObject({ granted: true });
@@ -830,6 +840,335 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
       });
     });
 
+    describe("models that share a limit, under attack", () => {
+      const both = [MODEL, OTHER_MODEL];
+
+      // Each with the only limit that can hold it: 4 running calls are also 4 of the last minute, and then the answer is `rate`.
+      it.each<{ what: string; limit: PoolLimits; reason: string; make: () => Promise<Permit[] | void>; isOver: boolean }>([
+        {
+          what: "calls of the last minute",
+          limit: { requestsPerMinute: 4 },
+          reason: "rate",
+          make: () => permits(4, () => user({ model: OTHER_MODEL })),
+          isOver: true,
+        },
+        {
+          what: "running calls",
+          limit: { callsAtOnce: 4 },
+          reason: "busy",
+          make: () => permits(4, () => user({ model: OTHER_MODEL })),
+          isOver: false,
+        },
+        {
+          what: "provider's wait",
+          limit: {},
+          reason: "provider",
+          make: async () => void (await release(await granted(user({ model: OTHER_MODEL })), { retryAfterMs: 5 * MINUTE })),
+          isOver: false,
+        },
+      ])("still count the $what of one that a typo puts in a second pool", async ({ limit, reason, make, isOver }) => {
+        const shared = ["shared", { models: both, ...limit }] as const;
+        // Whichever of the two pools comes first in the setting.
+        for (const isSharedFirst of [true, false]) {
+          const pools = (models: string[]) => {
+            const entries = [shared, [THIRD_MODEL, { models }] as const];
+            return { pools: Object.fromEntries(isSharedFirst ? entries : entries.toReversed()) };
+          };
+          await begin(pools([THIRD_MODEL]));
+          for (const permit of (await make()) ?? []) if (isOver) await release(permit);
+          await world.restart(pools([THIRD_MODEL, OTHER_MODEL]));
+          expect(await user({ model: OTHER_MODEL })).toMatchObject({ granted: false, reason: "misconfigured" });
+          // The first model is in one pool only, so it goes on, within that pool's limit.
+          expect(await user(), `shared first: ${isSharedFirst}`).toMatchObject({ granted: false, reason });
+        }
+      });
+
+      it("counts models with odd names like any other, and one that is listed twice only once", async () => {
+        // From JSON, where `__proto__` is a key like any other. Each pool is named like a model of another one, or of none.
+        const pools = JSON.parse(`{
+          "__proto__": { "models": ["constructor", "", "constructor"], "requestsPerMinute": 4 },
+          "constructor": { "models": ["__proto__", "hasOwnProperty"], "requestsPerMinute": 4 },
+          "idle": { "models": [] }
+        }`) as CapacityLimits["pools"];
+        await begin({ pools });
+        for (const model of ["constructor", "", "constructor", ""]) await release(await granted(user({ model })));
+        await world.restart({ pools });
+        for (const model of ["constructor", ""]) expect(await user({ model })).toMatchObject({ granted: false, reason: "rate" });
+        await release(await granted(user({ model: "__proto__" })), { retryAfterMs: MINUTE });
+        expect(await user({ model: "hasOwnProperty" })).toMatchObject({ granted: false, reason: "provider" });
+        const { limits } = await status();
+        for (const model of ["constructor", "", "__proto__"]) expect(checkLimits(limits).problemWith(model)).toBeUndefined();
+        for (const model of ["toString", "valueOf", "idle"]) {
+          expect(await user({ model })).toEqual({ granted: false, reason: "misconfigured" });
+          expect(checkLimits(limits).problemWith(model)).toContain("is in no pool");
+        }
+        // Without pools the same names are only held by the slots.
+        await begin();
+        await release(await granted(user({ model: "__proto__" })), { retryAfterMs: MINUTE });
+        await permits(8, () => user({ model: "constructor" }));
+      });
+
+      it.each([
+        { what: "requests", limit: { requestsPerMinute: 8 }, tokens: 1 },
+        { what: "tokens", limit: { tokensPerMinute: 800 }, tokens: 100 },
+      ])("serves both kinds from the $what of a shared limit, whichever model each one calls", async ({ limit, tokens }) => {
+        const limits = { pools: { shared: { models: both, ...limit } } };
+        // Background work wants every call, on both models. Two users a minute don't wait at all.
+        await begin(limits);
+        const turns = new Map<string, Permit>();
+        let calls = 0;
+        for (let time = 0; time < 5 * MINUTE; time += 5 * SECOND) {
+          for (let index = 0; index < 12; index += 1) {
+            const held = turns.get(`job${index}`);
+            const answer = held
+              ? await world.capacity.renew(held, tokens)
+              : await background(`job${index}`, { model: both[index % 2] as string, tokens });
+            if (answer.granted) {
+              calls += 1;
+              turns.set(`job${index}`, answer.permit);
+            } else if (held) {
+              await release(held);
+              turns.delete(`job${index}`);
+            }
+          }
+          if (time % (30 * SECOND) === 0) await release(await granted(user({ model: both[(time / (30 * SECOND)) % 2] as string, tokens })));
+          await world.advance(5 * SECOND);
+        }
+        expect(calls).toBe(6 * 5);
+        // Now users want every call, on both models, and one job on the second model wants one too.
+        await begin(limits);
+        const served = [0];
+        for (let time = 0; time < 12 * MINUTE; time += 5 * SECOND) {
+          for (let index = 0; index < 3; index += 1) {
+            const answer = await user({ model: both[index % 2] as string, tokens: 100 });
+            if (answer.granted) await release(answer.permit);
+          }
+          const answer = await background("job", { model: OTHER_MODEL, tokens: 2 * tokens });
+          if (answer.granted) {
+            served.push(time);
+            await release(answer.permit);
+          }
+          await world.advance(5 * SECOND);
+        }
+        const gaps = [...served, 12 * MINUTE].slice(1).map((time, index) => time - (served[index] ?? 0));
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(2 * MINUTE);
+      });
+
+      it("goes round the projects and their jobs, although they call different models of one pool", async () => {
+        const limits = { pools: { shared: { models: both, callsAtOnce: 2 } } };
+        const museum = { project: "museum" };
+        const everybody: Record<string, Partial<Call>> = {
+          "large pt-PT": museum,
+          "large fr-FR": museum,
+          "large de-DE": museum,
+          "small ja-JP": { ...museum, model: OTHER_MODEL },
+          "other ja-JP": { project: "bookshop", model: OTHER_MODEL },
+        };
+        await begin(limits);
+        let running = await granted(background("first"));
+        for (const [who, call] of Object.entries(everybody)) await background(who, call);
+        const order: string[] = [];
+        for (let round = 0; round < 24; round += 1) {
+          await release(running);
+          const who = world.woken.at(-1) ?? "";
+          order.push(who.split(" ")[0] ?? "");
+          if (round % 5 === 0) await world.restart(limits);
+          running = await granted(background(who, everybody[who]));
+          await background(who, everybody[who]);
+          await world.advance(SECOND);
+        }
+        const count = (job: string) => order.filter((name) => name === job).length;
+        expect([count("other"), count("small"), count("large")]).toEqual([12, 6, 6]);
+      });
+
+      it("gives every turn its 5 calls in a full shared limit, while users and fallbacks come at the same moment", async () => {
+        await begin({ pools: { shared: { models: both, callsAtOnce: 8, requestsPerMinute: 200 } } });
+        const model = (index: number) => ({ model: both[index % 2] as string });
+        const turns = await permits(6, (index) => background(`job${index}`, model(index)));
+        const users = await permits(2, (index) => user(model(index)));
+        for (let index = 0; index < 6; index += 1) await background(`next${index}`, model(index));
+        for (let call = 2; call <= 5; call += 1) {
+          const answers = await Promise.all([
+            ...turns.map((turn) => world.capacity.renew(turn, 1)),
+            ...[0, 1].map((index) => user(model(index))),
+            ...[0, 1].map((index) => background(`late${index}`, model(index))),
+          ]);
+          expect(answers.map(({ granted }) => granted)).toEqual([...turns.map(() => true), false, false, false, false]);
+        }
+        // Both users' calls fail and fall back to the other model, while others ask for the same two slots.
+        const fallbacks = await Promise.all([
+          ...users.map((permit) => release(permit)),
+          ...[1, 0, 0, 1].map((index) => user(model(index))),
+          background("late0", model(1)),
+        ]);
+        expect(yes(fallbacks.slice(2) as CapacityAnswer[])).toHaveLength(2);
+        expect(await inUse()).toEqual({ immediate: 2, background: 6 });
+      });
+
+      it(
+        "never passes a limit in force, however the pools change, with failed saves, offers, waits and late releases",
+        {
+          timeout: 120_000,
+        },
+        async () => {
+          const seen = { immediate: 0, background: 0, renewed: 0, collected: 0, waits: 0, late: 0, failures: 0, regrouped: 0, refused: 0 };
+          for (let seed = 1; seed <= Math.ceil(seeds / 2); seed += 1) await regroupings(seed, seen);
+          expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(seeds / 4);
+        },
+      );
+
+      async function regroupings(seed: number, seen: Record<string, number>): Promise<void> {
+        const [a, b, c] = [MODEL, OTHER_MODEL, THIRD_MODEL] as const;
+        const room = { callsAtOnce: 4, requestsPerMinute: 8, tokensPerMinute: 800 };
+        type Setting = { slots?: number; slot?: number; pools?: Record<string, PoolLimits & { requestPerMinute?: number }> };
+        /** `stopped` are the models that may not be called with the setting, by the ledger's own reading of it. */
+        const settings: { limits: Setting; stopped: string[] }[] = [
+          { limits: { pools: { one: { models: [a, b, c], ...room } } }, stopped: [] },
+          { limits: { pools: { renamed: { models: [c, a, b], ...room } } }, stopped: [] },
+          { limits: { slots: 6, pools: { [a]: room, [b]: room, [c]: {} } }, stopped: [] },
+          { limits: { pools: { [a]: { models: [b], ...room }, [b]: { models: [a, c], ...room } } }, stopped: [] },
+          { limits: { pools: { one: { models: [a, c], ...room } } }, stopped: [b] },
+          { limits: { pools: { one: { models: [a, b], requestPerMinute: 8 }, [c]: room } }, stopped: [a, b] },
+          { limits: { slot: 4, pools: { one: { models: [a, b, c], ...room } } }, stopped: [a, b, c] },
+          { limits: { pools: undefined } as unknown as Setting, stopped: [a, b, c] },
+        ];
+        const random = randomFrom(seed);
+        const pick = <T>(list: readonly T[]): T => list[random(list.length)] as T;
+        const note = (what: string): void => void (seen[what] = (seen[what] ?? 0) + 1);
+        let setting = pick(settings);
+        const running = new Map<string, { permit: Permit; kind: CallKind }>();
+        const gone: Permit[] = [];
+        const calls: { model: string; kind: CallKind; at: number; tokens: number }[] = [];
+        const waits = new Map<string, number>();
+        const asked = new Map<string, Partial<Call>>();
+        let fresh: (typeof calls)[number][] = [];
+        let heard: { model: string; until: number }[] = [];
+        let event = 0;
+
+        const begun = (kind: CallKind, answer: CapacityAnswer, model: string, tokens: number, what: string = kind): boolean => {
+          if (!answer.granted) {
+            if (answer.reason === "misconfigured") {
+              note("refused");
+              expect(setting.stopped, `seed ${seed}, event ${event}: refused a model that is fine`).toContain(model);
+            }
+            return false;
+          }
+          note(what);
+          const { permit } = answer;
+          // Not one given back in the same burst: its renewal was answered first.
+          if (gone.every(({ id }) => id !== permit.id)) running.set(permit.id, { permit, kind });
+          const call = { model: permit.model, kind, at: Date.now(), tokens };
+          calls.push(call);
+          fresh.push(call);
+          return true;
+        };
+        const give = async (permit: Permit, what?: string): Promise<void> => {
+          const retryAfterMs = random(8) === 0 ? 1 + random(30 * SECOND) : undefined;
+          running.delete(permit.id);
+          await release(permit, { retryAfterMs });
+          if (what) note(what);
+          if (retryAfterMs === undefined) return;
+          note("waits");
+          heard.push({ model: permit.model, until: Date.now() + retryAfterMs });
+        };
+        const act = async (): Promise<void> => {
+          const dice = random(100);
+          const call = { model: pick([a, b, c]), tokens: random(300), project: `p${random(3)}` };
+          const holder = pick([...running.values()]) as { permit: Permit; kind: CallKind } | undefined;
+          const woken = pick(world.woken.slice(-3)) as string | undefined;
+          if (dice < 20) begun("immediate", await user(call), call.model, call.tokens);
+          else if (dice < 40) {
+            const who = `j${random(4)} l${random(3)}`;
+            asked.set(who, call);
+            begun("background", await background(who, call), call.model, call.tokens);
+          } else if (dice < 55 && woken !== undefined) {
+            const own = { ...call, ...asked.get(woken) };
+            if (begun("background", await background(woken, own), own.model, own.tokens)) note("collected");
+          } else if (dice < 70 && holder?.kind === "background") {
+            const answer = await world.capacity.renew(holder.permit, call.tokens);
+            begun("background", answer, holder.permit.model, call.tokens, "renewed");
+          } else if (dice < 90 && holder) {
+            gone.push(holder.permit);
+            await give(holder.permit);
+          } else if (gone.length > 0) await give(pick(gone), "late");
+        };
+        /** Every call that just got a yes, against the limits in force and everything before it. */
+        const check = (): void => {
+          const now = Date.now();
+          for (const [id, { permit }] of running) if (permit.expiresAt <= now) running.delete(id);
+          const { limits, stopped } = setting;
+          const slots = limits.slots ?? 8;
+          const most = (what: string, value: number, limit: number) =>
+            expect(value, `seed ${seed}, event ${event}: ${what}`).toBeLessThanOrEqual(limit);
+          for (const call of fresh) {
+            expect(stopped, `seed ${seed}, event ${event}: a call to a stopped model`).not.toContain(call.model);
+            const [name, pool] = Object.entries(limits.pools ?? {}).find(([name, { models = [name] }]) => models.includes(call.model)) as [
+              string,
+              PoolLimits,
+            ];
+            const members = pool.models ?? [name];
+            const isBackground = call.kind === "background";
+            const out = [...running.values()];
+            const inPool = out.filter(({ permit }) => members.includes(permit.model));
+            const lastMinute = calls.filter(({ model, at }) => members.includes(model) && at > now - MINUTE);
+            const sum = (list: typeof calls) => list.reduce((total, { tokens }) => total + tokens, 0);
+            /** For background work, only its own, against what users don't keep. */
+            const hold = (what: string, limit: number | undefined, all: number, own: number) => {
+              if (limit === undefined) return;
+              most(what, all, limit);
+              if (isBackground) most(`background ${what}`, own, limit - Math.ceil(limit / 4));
+            };
+            hold("slots", slots, out.length, out.filter(({ kind }) => kind === "background").length);
+            hold("calls at once", pool.callsAtOnce, inPool.length, inPool.filter(({ kind }) => kind === "background").length);
+            const ofBackground = lastMinute.filter(({ kind }) => kind === "background");
+            hold("requests", pool.requestsPerMinute, lastMinute.length, ofBackground.length);
+            hold("tokens", pool.tokensPerMinute, sum(lastMinute), sum(ofBackground));
+            most("a call during a provider's wait, ms left", Math.max(0, ...members.map((model) => (waits.get(model) ?? 0) - now)), 0);
+          }
+          // Only now: in one burst, a call can get its yes before a wait is reported.
+          for (const { model, until } of heard) waits.set(model, Math.max(waits.get(model) ?? 0, until));
+          fresh = [];
+          heard = [];
+        };
+        const burst = async (): Promise<void> => {
+          const answers = await Promise.allSettled(Array.from({ length: 1 + random(4) }, act));
+          for (const answer of answers)
+            if (answer.status === "rejected" && (answer.reason as Error).name !== UNAVAILABLE.name) throw answer.reason;
+        };
+        const failing = async (): Promise<void> => {
+          note("failures");
+          await world.whileSavingFails(random(2) ? "before" : "after", burst);
+        };
+
+        await begin(setting.limits as Partial<CapacityLimits>);
+        for (event = 0; event < 100; event += 1) {
+          const dice = random(100);
+          if (dice < 60) await burst();
+          else if (dice < 66) await failing();
+          else if (dice < 80) {
+            note("regrouped");
+            setting = pick(settings);
+            await world.restart(setting.limits as Partial<CapacityLimits>);
+            if (random(3) === 0) await failing();
+          } else await world.advance(random((random(6) === 0 ? 90 : 12) * SECOND));
+          check();
+        }
+
+        // After all of that, and a correct setting, nothing stays blocked.
+        await world.restart((settings[0] as (typeof settings)[number]).limits as Partial<CapacityLimits>);
+        await world.advance(10 * MINUTE);
+        const { inUse: left, waiting } = await status();
+        expect({ left, waiting }, `seed ${seed}`).toEqual({
+          left: { immediate: 0, background: 0 },
+          waiting: { immediate: 0, background: 0 },
+        });
+        for (const model of [a, b, c]) {
+          await release(await granted(user({ model })));
+          await release(await granted(background("afterwards", { model })));
+        }
+      }
+    });
+
     it(
       "never goes over a limit with users who wait, callers at the same moment, two pools, failed saves and restarts",
       { timeout: 120_000 },
@@ -852,8 +1191,8 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
       type Held = { permit: Permit; kind: "immediate" | "background"; from: number; until: number; isOver?: boolean };
       const held: Held[] = [];
       /** Every call with a yes, as the providers see them. */
-      const calls: { pool: string; kind: string; at: number; tokens: number }[] = [];
-      const closed: { pool: string; from: number; until: number }[] = [];
+      const calls: { model: string; kind: string; at: number; tokens: number }[] = [];
+      const closed: { model: string; from: number; until: number }[] = [];
 
       const take = (answer: CapacityAnswer, kind: Held["kind"], tokens: number): void => {
         if (!answer.granted) return;
@@ -861,20 +1200,20 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         const at = permit.expiresAt - PERMIT_MS;
         note(kind);
         held.push({ permit, kind, from: at, until: permit.expiresAt });
-        calls.push({ pool: permit.pool, kind, at, tokens });
+        calls.push({ model: permit.model, kind, at, tokens });
       };
       const running = () => held.filter(({ until }) => until > Date.now());
       const act = async (): Promise<void> => {
         const dice = random(100);
-        const pool = random(2) ? MODEL : OTHER_MODEL;
+        const model = random(2) ? MODEL : OTHER_MODEL;
         const tokens = random(600);
         const holder = running()[random(running().length)];
         if (dice < 30) {
-          take(await background(`j${random(5)} l${random(4)}`, { pool, tokens, project: `p${random(3)}` }), "background", tokens);
+          take(await background(`j${random(5)} l${random(4)}`, { model, tokens, project: `p${random(3)}` }), "background", tokens);
         } else if (dice < 45) {
-          take(await user({ pool, tokens }), "immediate", tokens);
+          take(await user({ model, tokens }), "immediate", tokens);
         } else if (dice < 55) {
-          await user({ pool, tokens, waitMs: 1 + random(2 * MINUTE) }).then(
+          await user({ model, tokens, waitMs: 1 + random(2 * MINUTE) }).then(
             (answer) => {
               if (answer.granted) note("waited");
               take(answer, "immediate", tokens);
@@ -886,14 +1225,14 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
           if (answer.granted) {
             note("renewed");
             if (!holder.isOver) holder.until = Math.max(holder.until, answer.permit.expiresAt);
-            calls.push({ pool: holder.permit.pool, kind: "background", at: answer.permit.expiresAt - PERMIT_MS, tokens });
+            calls.push({ model: holder.permit.model, kind: "background", at: answer.permit.expiresAt - PERMIT_MS, tokens });
           }
         } else if (dice < 90 && holder) {
           holder.until = Date.now();
           holder.isOver = true;
           const retryAfterMs = random(10) === 0 ? 1 + random(30 * SECOND) : undefined;
           await release(holder.permit, { retryAfterMs });
-          if (retryAfterMs !== undefined) closed.push({ pool: holder.permit.pool, from: Date.now(), until: Date.now() + retryAfterMs });
+          if (retryAfterMs !== undefined) closed.push({ model: holder.permit.model, from: Date.now(), until: Date.now() + retryAfterMs });
         } else {
           await world.capacity.leave({ jobId: `j${random(5)}`, locale: `l${random(4)}` });
         }
@@ -936,19 +1275,19 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
           `seed ${seed}: background slots`,
         ).toBeLessThanOrEqual(6);
         expect(
-          overlapping(from, ({ permit }) => permit.pool === MODEL),
+          overlapping(from, ({ permit }) => permit.model === MODEL),
           `seed ${seed}: calls at once`,
         ).toBeLessThanOrEqual(5);
       }
       for (const call of calls) {
-        const minute = calls.filter(({ pool, at }) => pool === call.pool && at <= call.at && at > call.at - MINUTE);
-        expect(minute.length, `seed ${seed}: requests`).toBeLessThanOrEqual(call.pool === MODEL ? 16 : 24);
-        if (call.pool === OTHER_MODEL)
+        const minute = calls.filter(({ model, at }) => model === call.model && at <= call.at && at > call.at - MINUTE);
+        expect(minute.length, `seed ${seed}: requests`).toBeLessThanOrEqual(call.model === MODEL ? 16 : 24);
+        if (call.model === OTHER_MODEL)
           expect(
             minute.reduce((sum, { tokens }) => sum + tokens, 0),
             `seed ${seed}: tokens`,
           ).toBeLessThanOrEqual(4_000);
-        const during = closed.filter(({ pool, from, until }) => pool === call.pool && call.at > from && call.at < until);
+        const during = closed.filter(({ model, from, until }) => model === call.model && call.at > from && call.at < until);
         expect(during, `seed ${seed}: a call during a provider's wait`).toHaveLength(0);
       }
 
