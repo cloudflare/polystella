@@ -2,6 +2,7 @@ import { durableCapacity } from "@cloudflare/polystella-constellation/cloudflare
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { defineCapacityDeploys } from "../../packages/constellation/tests/scenarios/capacity-deploys.js";
 import { defineCapacityScenario } from "../../packages/constellation/tests/scenarios/capacity.js";
 import { startInWorkerd } from "./capacity-world.js";
 
@@ -17,6 +18,7 @@ afterEach(() => void vi.useRealTimers());
 
 // The built package without nodejs_compat, in its Durable Object: the same scenario as packages/constellation/tests/capacity.test.ts.
 defineCapacityScenario(startInWorkerd, "in workerd", 10);
+defineCapacityDeploys(startInWorkerd, "in workerd", 10);
 
 describe("the capacity object", () => {
   it("sets its alarm again when it went off early", async () => {

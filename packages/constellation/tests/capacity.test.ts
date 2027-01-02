@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { checkLimits } from "../src/capacity/capacity.js";
 import { nodeCapacity, sqlite } from "../src/node/index.js";
 import { startOnNode } from "./capacity-world.js";
+import { defineCapacityDeploys } from "./scenarios/capacity-deploys.js";
 import { defineCapacityScenario } from "./scenarios/capacity.js";
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_800_000_000_000 }));
@@ -10,6 +11,7 @@ afterEach(() => void vi.useRealTimers());
 
 // tests/workerd/capacity.test.ts runs the same scenario on the built package with its Durable Object.
 defineCapacityScenario(startOnNode, "on Node", Number(process.env.SEEDS ?? 100));
+defineCapacityDeploys(startOnNode, "on Node", Number(process.env.SEEDS ?? 100));
 
 it("never gives out a slot twice when two processes use one database, as during a restart", async () => {
   const db = sqlite();
