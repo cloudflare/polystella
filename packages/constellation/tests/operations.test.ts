@@ -118,6 +118,9 @@ describe("route definitions", () => {
     const prepared = { ...rest, method: "GET", timed: true, signIn: "none", handle } as const;
     // @ts-expect-error the same for one that isn't written in place
     defineOperation(prepared);
+    const forPeople = { ...prepared, signIn: "person" } as const;
+    // @ts-expect-error and for one that a person signs in to
+    defineOperation(forPeople);
   });
 
   it.each([

@@ -237,7 +237,7 @@ requests, health, readiness and the API description) and rule overrides are
 operations in
 [`server/operations/`](./packages/constellation/src/server/operations/), which add
 what an API document says about them, with `zod` schemas. `handler.ts` defines the
-other routes, and runs the steps all of them share (database, sign-in, body).
+other routes, and runs the steps before each handler (database, sign-in, body).
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document from the operations whose `audience` is `public`. A test keeps
 it equal to the committed

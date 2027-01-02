@@ -12,7 +12,7 @@ type Schema = Record<string, unknown>;
 
 const LIMITS: Record<keyof TranslationLimits, string> = {
   bytes: "Bytes in the body of a request.",
-  depth: "Lists and objects inside each other, in JSON, YAML, TOML and catalogs.",
+  depth: "Lists and objects inside each other, in JSON, YAML, TOML, catalogs and the selected front matter fields.",
   values: "Everything in that data and in the selected front matter fields: lists, objects, texts, numbers and the rest.",
   locales: "Target locales.",
   texts: "Texts to translate: paragraphs, messages or selected values.",
@@ -20,8 +20,8 @@ const LIMITS: Record<keyof TranslationLimits, string> = {
   documentBytes: "Bytes of the texts to translate × target locales. Catalogs have no such limit.",
   inputTokens: "Estimated tokens of all prompts for all target locales, before any retry.",
   timeMs:
-    "Milliseconds from the start of a request to its answer. Signing in and reading the glossary count too. What is finished by " +
-    "then is the answer.",
+    "Milliseconds from when the app starts on a request to its answer. On Node that is once the whole body has arrived. Signing in " +
+    "and reading the glossary count too. What is finished by then is the answer.",
   replayMs: "Milliseconds an answer is kept to give it again for the same Idempotency-Key.",
   replayBytes: "Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept.",
 };
