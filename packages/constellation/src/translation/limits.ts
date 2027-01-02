@@ -7,7 +7,10 @@ export interface TranslationLimits {
   bytes: number;
   /** Lists and objects inside each other, in JSON, YAML, TOML and catalogs. */
   depth: number;
-  /** Everything in that data: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used. */
+  /**
+   * Everything in that data, and in the selected fields of front matter: lists, objects, texts, numbers and the rest. A YAML
+   * alias counts in full wherever it is used.
+   */
   values: number;
   /** Target locales. */
   locales: number;
