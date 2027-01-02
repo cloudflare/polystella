@@ -114,10 +114,11 @@ describe("what a route throws", () => {
       /^Error: it broke/,
     ],
   ])("%s is a 500 that says nothing", async (_what, thrown, logged) => {
-    const send = sendTo([defineRoute({ ...get, path: "/x", params: {} })], () => Promise.reject(thrown));
-    const answer = await send("/x");
+    const send = sendTo([defineRoute({ ...get, path: "/x/{name}", params: { name: /.+/ } })], () => Promise.reject(thrown));
+    const answer = await send("/x/secret-name?token=secret-query");
     expect(answer).toMatchObject({ status: 500, body: { error: "Something went wrong" } });
     expect(answer.logged?.error).toMatch(logged);
-    expect(JSON.stringify(answer)).not.toContain("secret text");
+    // Neither what was thrown nor anything in the address.
+    expect(JSON.stringify(answer)).not.toContain("secret");
   });
 });

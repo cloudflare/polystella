@@ -586,6 +586,10 @@ describe("operator recovery", () => {
     await setUp();
     const before = { links: await rows("recovery_links"), events: await rows("events") };
     await expect(issueRecoveryLink(db, { ...recoveryOptions, email: OTHER })).rejects.toThrow("isn't in ADMINS");
+    for (const email of ["", " "]) {
+      const admins = [ADMIN, "", " "];
+      await expect(issueRecoveryLink(db, { ...recoveryOptions, admins, email })).rejects.toThrow("isn't in ADMINS");
+    }
     await expect(issueRecoveryLink(db, { ...recoveryOptions, email: ADMIN, origin: "http://glossary.test" })).rejects.toThrow("https");
     expect({ links: await rows("recovery_links"), events: await rows("events") }).toEqual(before);
 

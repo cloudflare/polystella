@@ -16,4 +16,5 @@ declare module "cloudflare:workers" {
     protected env: Env;
     alarm?(): void | Promise<void>;
   }
+  export function waitUntil(promise: Promise<unknown>): void;
 }

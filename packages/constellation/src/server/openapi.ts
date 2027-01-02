@@ -13,7 +13,7 @@ type Schema = Record<string, unknown>;
 const LIMITS: Record<keyof TranslationLimits, string> = {
   bytes: "Bytes in the body of a request.",
   depth: "Lists and objects inside each other, in JSON, YAML, TOML and catalogs.",
-  values: "Everything in that data and in the chosen front matter fields: lists, objects, texts, numbers and the rest.",
+  values: "Everything in that data and in the selected front matter fields: lists, objects, texts, numbers and the rest.",
   locales: "Target locales.",
   texts: "Texts to translate: paragraphs, messages or selected values.",
   translations: "Texts × target locales.",
@@ -31,6 +31,8 @@ const DESCRIPTION = `Translate content with a team's published glossaries, and f
 **Signing in.** Send a service account key as \`Authorization: Bearer cst_…\`, or use a machine identity that the installation's sign-in verified, and no \`Authorization\` header. \`/health\` and \`/ready\` need neither, unless something in front of the app blocks them.
 
 **Request IDs.** Every answer from the app has an \`X-Request-Id\` header, and every JSON error from it has the same value as \`requestId\`. An unexpected error answers \`500\` with \`error\` and \`requestId\`. A server or proxy in front of the app can answer on its own, without either.
+
+**Addresses.** An address the app doesn't have answers \`404\`, and one that takes another method \`405\` with \`Allow\`, both before sign-in. \`HEAD\` works wherever \`GET\` does.
 
 **Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with \`UNKNOWN_OPTION\`. The keys inside \`content\` and \`context.hints\` are yours.
 

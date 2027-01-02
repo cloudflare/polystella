@@ -115,6 +115,9 @@ describe("route definitions", () => {
     defineOperation({ ...rest, method: "GET", body: { schema: z.object({}) }, signIn: "person", handle });
     // @ts-expect-error only service accounts have one
     defineOperation({ ...rest, method: "GET", timed: true, signIn: "person", handle });
+    const prepared = { ...rest, method: "GET", timed: true, signIn: "none", handle } as const;
+    // @ts-expect-error the same for one that isn't written in place
+    defineOperation(prepared);
   });
 
   it.each([

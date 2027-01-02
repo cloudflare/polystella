@@ -417,7 +417,7 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-function Delivery({ project }: { project: Project }) {
+export function Delivery({ project }: { project: Project }) {
   const { server } = useStore();
   const published = server.workspace.projects[project.id];
 
@@ -545,7 +545,7 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
       </p>
       <ClipboardText size="sm" text={url} />
       <p className="mt-1 text-xs text-kumo-subtle">
-        Add <code>@12</code> before <code>.json</code> for an exact release.
+        Add <code>/releases/12</code> at the end for an exact release.
       </p>
       <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <p className="mt-3 mb-1.5 text-sm font-medium">Fetch from a build</p>

@@ -229,15 +229,15 @@ API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
-The whole machine API (translation, glossary downloads, approval requests,
-health, readiness and the API description) and rule overrides are defined as
+One list of routes says for each its method, path, who may call it, the body it
+takes and what runs; Hono finds the route of a request in
+[`server/routing.ts`](./packages/constellation/src/server/routing.ts), the only
+file that imports it. The public API (translation, glossary downloads, approval
+requests, health, readiness and the API description) and rule overrides are
 operations in
-[`server/operations/`](./packages/constellation/src/server/operations/): each
-holds its path, who may call it, the body it takes, its answers as `zod` schemas
-and its handler. `handler.ts` lists every other route, and runs the steps they
-all share (database, sign-in, body).
-[`server/routing.ts`](./packages/constellation/src/server/routing.ts) sends each
-request to its route with Hono.
+[`server/operations/`](./packages/constellation/src/server/operations/), which add
+what an API document says about them, with `zod` schemas. `handler.ts` defines the
+other routes, and runs the steps all of them share (database, sign-in, body).
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document from the operations whose `audience` is `public`. A test keeps
 it equal to the committed

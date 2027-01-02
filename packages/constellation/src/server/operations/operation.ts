@@ -68,8 +68,8 @@ export interface AskedByAccount<Path extends string = string> extends Asked<Path
 
 /** Who may use a route, checked before its handler runs. The handler checks their grants. */
 type SignIn<Path extends string> =
-  | { signIn: "none"; handle: (asked: Asked<Path>, services: Services) => Promise<Response> }
-  | { signIn: "person"; handle: (asked: AskedByPerson<Path>, services: Services) => Promise<Response> }
+  | { signIn: "none"; timed?: never; handle: (asked: Asked<Path>, services: Services) => Promise<Response> }
+  | { signIn: "person"; timed?: never; handle: (asked: AskedByPerson<Path>, services: Services) => Promise<Response> }
   | {
       signIn: "serviceAccount";
       /**

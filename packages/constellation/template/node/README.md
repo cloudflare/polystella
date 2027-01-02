@@ -159,12 +159,12 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
 
 ```sh
-curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://glossary.example.com/glossaries/<project>/<source>.json
+curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://glossary.example.com/api/v1/glossaries/<project>/<source>
 ```
 
 ## Sign in with Cloudflare Access instead
 
-If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` and `/api/v1/*` as public paths so service accounts, such as project builds, can use them with their key; every other path stays behind Access. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`); a reverse proxy or Access rule that matches only one segment after `/glossaries/` must be changed to cover both. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
+If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/api/v1/*` as a public path so service accounts, such as project builds, can use it with their key; every other address stays behind Access. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
 
 ## Add your own formats
 

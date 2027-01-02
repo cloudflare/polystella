@@ -610,6 +610,8 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       );
       const unsaved = { ...no, writes: ["+drafts", "+people", "+publishes"], log: "error" };
       await step(unsaved, "/api/drafts", "/api/drafts", saving(dnt("full", "Full")), { on: packed });
+      // What failed and where, and nothing of the request.
+      expect(h.records.at(-1)?.error).toMatch(/^Error: database or disk is full(\n\s+at .*)*$/);
       await h.forget();
       const unasked = { ...BROKE, writes: ["+events", "+publishes", "+requests", "~credentials"] };
       await step(unasked, "/api/v1/requests", "/api/v1/requests", saving(rule("full", at("bookshop", "pt-PT"))), {

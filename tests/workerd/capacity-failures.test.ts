@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defineCapacityFailureScenario } from "../../packages/constellation/tests/scenarios/capacity-failures.js";
 import { startInWorkerd } from "./capacity-world.js";
+import { TestCapacity } from "./fixture/worker.js";
 
 const DAY_MS = 86_400_000;
 
@@ -18,13 +19,16 @@ afterEach(() => void vi.useRealTimers());
 defineCapacityFailureScenario(startInWorkerd, "in workerd", 6);
 
 describe("the way to a capacity object that fails", () => {
-  const call = { pool: "model", project: "bookshop", tokens: 1 };
+  const call = { model: "model", project: "bookshop", tokens: 1 };
   const unavailable = { name: "CapacityUnavailableError", retriable: true };
-  const permit = { id: "permit", pool: "model" };
+  const permit = { id: "permit", model: "model" };
   const locale = { jobId: "job", locale: "pt-PT" };
 
-  it("answers every question with the retriable error, also when the object refuses its limits", async () => {
-    await startInWorkerd({ slots: 2 });
+  it("answers every question with the retriable error, also when the object can't start", async () => {
+    await startInWorkerd({});
+    const limits = vi.spyOn(TestCapacity.prototype as unknown as { limits(): unknown }, "limits").mockImplementation(() => {
+      throw new Error("a setting that can't be read");
+    });
     const capacity = durableCapacity(env.CAPACITY);
     for (const question of [
       () => capacity.acquireImmediate({ ...call, waitMs: 0 }),
@@ -37,6 +41,7 @@ describe("the way to a capacity object that fails", () => {
       () => capacity.status(),
     ])
       await expect(question()).rejects.toMatchObject(unavailable);
+    limits.mockRestore();
   });
 
   // Real timers, because fake ones cut a delay this long down to nothing, which workerd doesn't.
