@@ -106,7 +106,7 @@
     "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
     "s3mini": "^1.0.3",
-    "satteri": "^0.11.7",
+    "satteri": "^0.12.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
@@ -114,7 +114,7 @@
     "@types/mdast": "^4.0.4",
     "@types/picomatch": "^4.0.0",
     "@types/react": "^19.3.4",
-    "astro": "^7.5.1",
+    "astro": "^7.5.3",
     "react": "^19.3.1",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
