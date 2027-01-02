@@ -6,7 +6,7 @@ import { HttpError } from "./parse.js";
 export interface RequestRecord {
   requestId: string;
   method: string;
-  /** The route's shape, such as "/api/service-accounts/{id}", or "other". */
+  /** The route's path as it is defined, such as "/api/service-accounts/{id}", or "other". Never the address, which can hold anything. */
   route: string;
   status: number;
   durationMs: number;
@@ -18,61 +18,13 @@ export interface RequestRecord {
 }
 
 /** What routes know about the request being answered, and may add to its record. */
-export type RequestContext = Pick<RequestRecord, "requestId" | "serviceAccountId" | "translation" | "error">;
+export type RequestContext = Pick<RequestRecord, "requestId" | "route" | "serviceAccountId" | "translation" | "error">;
 
 export type RequestLog = (record: RequestRecord) => void;
 
 const printRecord: RequestLog = (record) => console.log(JSON.stringify(record));
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
-
-// Logged in place of the path, which can hold ids or anything a caller typed. A new route belongs here too.
-const ROUTES = [
-  "/health",
-  "/ready",
-  "/glossaries/{project}/{source}.json",
-  "/api/v1/openapi.json",
-  "/api/v1/translate",
-  "/api/v1/requests",
-  "/api/v1/requests/{id}/withdraw",
-  "/api/auth/status",
-  "/api/auth/register/options",
-  "/api/auth/register/verify",
-  "/api/auth/sign-in/options",
-  "/api/auth/sign-in/verify",
-  "/api/auth/sign-out",
-  "/api/auth/links",
-  "/api/auth/revoke",
-  "/api/state",
-  "/api/overview",
-  "/api/glossary",
-  "/api/glossary/same",
-  "/api/rules/{rule}/overrides",
-  "/api/export",
-  "/api/import",
-  "/api/drafts",
-  "/api/drafts/discard",
-  "/api/drafts/headlines",
-  "/api/drafts/{ref}",
-  "/api/preview",
-  "/api/publish",
-  "/api/requests",
-  "/api/requests/{id}",
-  "/api/requests/{id}/approve",
-  "/api/requests/{id}/return",
-  "/api/requests/{id}/withdraw",
-  "/api/projects/{project}/pin",
-  "/api/people",
-  "/api/reviews/keep",
-  "/api/model-settings",
-  "/api/model-prices",
-  "/api/model-prices/refresh",
-  "/api/service-accounts",
-  "/api/service-accounts/{id}",
-  "/api/service-accounts/{id}/keys",
-  "/api/service-accounts/{id}/identities",
-  "/api/service-accounts/{id}/credentials/{credential}/revoke",
-].map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`)] as const);
 
 /** An error for the log: its name, message and stack frames, then the same for its cause. */
 export function errorDetail(error: unknown, depth = 0): string {
@@ -97,33 +49,25 @@ export function errorDetail(error: unknown, depth = 0): string {
   return [`${error.name}: ${shown}`, ...frames, ...cause].join("\n");
 }
 
-/**
- * Answers a request under a new id, sent as `X-Request-Id` and as a JSON error's `requestId`. Whatever `answer` throws
- * becomes `{ error }`, and one record goes to `log`.
- */
+/** The answer to whatever a route threw, which goes to the log when it wasn't meant for the caller. */
+export function answerError(error: unknown, context: RequestContext): Response {
+  if (error instanceof HttpError) return json({ error: error.message, code: error.code }, error.status);
+  context.error = errorDetail(error);
+  return json({ error: "Something went wrong" }, 500);
+}
+
+/** Answers a request under a new id, sent as `X-Request-Id` and as a JSON error's `requestId`, and gives `log` one record of it. */
 export async function answerLogged(
   request: Request,
   log: RequestLog = printRecord,
   answer: (context: RequestContext) => Promise<Response>,
 ): Promise<Response> {
   const started = Date.now();
-  const context: RequestContext = { requestId: crypto.randomUUID() };
-  let response: Response;
-  try {
-    response = await answer(context);
-  } catch (error) {
-    if (error instanceof HttpError) {
-      response = json({ error: error.message, code: error.code }, error.status);
-    } else {
-      context.error = errorDetail(error);
-      response = json({ error: "Something went wrong" }, 500);
-    }
-  }
-  const { pathname } = new URL(request.url);
+  const context: RequestContext = { requestId: crypto.randomUUID(), route: "other" };
+  const response = await answer(context);
   const record: RequestRecord = {
     ...context,
     method: METHODS.has(request.method) ? request.method : "OTHER",
-    route: ROUTES.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other",
     status: response.status,
     durationMs: Date.now() - started,
   };
@@ -133,10 +77,10 @@ export async function answerLogged(
     console.error(`The log failed for request ${record.requestId}: ${name}`);
   });
   // Only after the log: a Worker whose caller left is stopped at its next wait, and the record would be lost with it.
-  if (response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json")) {
-    const body = (await response.json()) as object;
-    response = new Response(JSON.stringify({ ...body, requestId: context.requestId }), response);
-  }
-  response.headers.set("x-request-id", context.requestId);
-  return response;
+  const failed = response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json");
+  // The answer to a HEAD has no body.
+  const named = failed && response.body ? JSON.stringify({ ...((await response.json()) as object), requestId: context.requestId }) : null;
+  const sent = named === null ? response : new Response(named, response);
+  sent.headers.set("x-request-id", context.requestId);
+  return sent;
 }

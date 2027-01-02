@@ -221,16 +221,27 @@ and does not depend on Astro or EmDash. Its root holds the model and pure logic
 translation requests before any AI call, with `zod` for the request's shape and
 Core's adapters for its content, translates catalogs with Core's
 `translateCatalogEntries` and everything else with `translateSegments`, using the
-translator the deployment passes in, and proves that a document kept its structure. `/server` is the HTTP
+translator the deployment passes in, and proves that a document kept its structure.
+The internal [`jobs/`](./packages/constellation/src/jobs/) folder stores background
+translation jobs, their progress and results, with SQL and files on both runtimes;
+nothing makes or runs a job yet. `/server` is the HTTP
 API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
+One list of routes says for each its method, path, who may call it and what runs;
+Hono finds the route of a request in
+[`server/routing.ts`](./packages/constellation/src/server/routing.ts), the only
+file that imports it. Health, readiness, glossary downloads and rule overrides are
+operations in
+[`server/operations/`](./packages/constellation/src/server/operations/), which add
+their answers as `zod` schemas. `handler.ts` defines the other routes.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document of the machine API: the translation request and answer schemas
 come from those `zod` schemas, and the bundle, error, health and readiness ones
 are written there by hand. A test keeps the document equal to the committed
-[`openapi.json`](./packages/constellation/openapi.json).
+[`openapi.json`](./packages/constellation/openapi.json), and another keeps the
+public operations' schemas equal to it.
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
 adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)).

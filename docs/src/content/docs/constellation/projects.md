@@ -22,8 +22,8 @@ Project and source IDs accept up to 100 letters, digits, hyphens or underscores.
 After [publishing an entry](/constellation/glossary/), set `CONSTELLATION_READ_KEY` to a [service account key](/constellation/permissions/) with `glossary:read` for `bookshop/default` and all locales.
 
 ```sh
-curl --fail-with-body http://localhost:8787/glossaries/bookshop/default.json \
+curl --fail-with-body http://localhost:8787/api/v1/glossaries/bookshop/default \
   -H "Authorization: Bearer $CONSTELLATION_READ_KEY"
 ```
 
-Check `release` and `locales.pt-PT` in the JSON. The URL serves the pinned release if one exists, otherwise the latest. Use `/glossaries/bookshop/default@1.json` to fetch release 1 explicitly. A `404` can mean the source has no release yet, the IDs are wrong or the account lacks read access.
+Check `release` and `locales.pt-PT` in the JSON. The URL serves the pinned release if one exists, otherwise the latest. Use `/api/v1/glossaries/bookshop/default/releases/1` to fetch release 1 explicitly. A `404` can mean the source has no release yet, the IDs are wrong or the account lacks read access.

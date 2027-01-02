@@ -22,8 +22,9 @@ export async function startOnNode(limits: Partial<CapacityLimits>): Promise<Capa
       all: db.all,
       async batch(statements) {
         if (process !== running || (failure === "before" && statements.length > 1)) throw new Error("not saved");
-        await db.batch(statements);
+        const rows = await db.batch(statements);
         if (failure === "after" && statements.length > 1) throw new Error("saved, but nobody hears of it");
+        return rows;
       },
     };
     return nodeCapacity(checked, {

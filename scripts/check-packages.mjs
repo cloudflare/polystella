@@ -387,6 +387,8 @@ async function checkConstellationNodeApp(directory) {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     if (!page.ok || !/<div id="root">/.test(await page.text()))
       throw new Error(`Constellation Node app didn't serve the UI (${page.status})`);
+    const nowhere = await fetch(`http://127.0.0.1:${port}/some/page`, { headers: { accept: "text/html" } });
+    if (nowhere.status !== 404) throw new Error(`Constellation Node app answered ${nowhere.status} at an address without a page`);
     const reference = await fetch(`http://127.0.0.1:${port}/reference/`);
     if (!reference.ok || !(await reference.text()).includes("Constellation API")) {
       throw new Error(`Constellation Node app didn't serve the API reference (${reference.status})`);

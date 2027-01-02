@@ -1,8 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { SnapshotStore } from "../server/ports.js";
+import type { JobFiles } from "../server/ports.js";
 import type { SqlDatabase, SqlRow } from "../server/sql.js";
 
 export { nodeCapacity } from "../capacity/node-store.js";
@@ -24,8 +25,9 @@ export function sqlite(path = ":memory:"): SqlDatabase {
       // IMMEDIATE takes the write lock up front, where the busy timeout applies, rather than failing mid-transaction.
       db.exec("BEGIN IMMEDIATE");
       try {
-        for (const s of statements) db.prepare(s.sql).run(...(s.params ?? []));
+        const rows = statements.map((s) => db.prepare(s.sql).all(...(s.params ?? [])) as SqlRow[]);
         db.exec("COMMIT");
+        return rows;
       } catch (error) {
         try {
           db.exec("ROLLBACK");
@@ -40,20 +42,35 @@ export function sqlite(path = ":memory:"): SqlDatabase {
 }
 
 /** Snapshots as files under `directory`. */
-export function fileSnapshots(directory: string): SnapshotStore {
+export function fileSnapshots(directory: string): JobFiles {
+  const pathOf = (key: string): string => join(directory, ...key.split("/"));
   return {
     async put(key, body) {
-      const path = join(directory, ...key.split("/"));
+      const path = pathOf(key);
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, body);
+      // Whole and on the disk before it has its name, so that a crash can't leave a row without its file, or with half of it.
+      const unfinished = `${path}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(unfinished, body, { flush: true });
+        await rename(unfinished, path);
+      } catch (error) {
+        // Only the first error says what went wrong.
+        await rm(unfinished, { force: true }).catch(() => {});
+        throw error;
+      }
     },
     async get(key) {
       try {
-        return await readFile(join(directory, ...key.split("/")), "utf8");
+        return await readFile(pathOf(key), "utf8");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
       }
+    },
+    async deleteFolder(folder) {
+      // Without this, no name at all would mean every file, and dots could lead out of the directory.
+      if (folder.split("/").some((part) => ["", ".", ".."].includes(part))) throw new Error(`[constellation] "${folder}" isn't a folder`);
+      await rm(pathOf(folder), { recursive: true, force: true });
     },
   };
 }
