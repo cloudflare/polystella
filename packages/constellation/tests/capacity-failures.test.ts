@@ -168,8 +168,9 @@ describe("a database that fails", () => {
             async batch(statements) {
               const isBroken = statements.length > 1 && (saves += 1) === broken;
               if (isBroken && when === "before") throw new Error("disk");
-              await db.batch(statements);
+              const rows = await db.batch(statements);
               if (isBroken) throw new Error("disk");
+              return rows;
             },
           },
           quiet,

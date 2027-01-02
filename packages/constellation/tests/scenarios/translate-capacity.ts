@@ -1750,9 +1750,9 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
     });
 
     describe("when the limits have a mistake", () => {
-      const ready = async (on = app) => {
+      const ready = async (on = app, method = "GET") => {
         logged = [];
-        const response = await on.fetch(new Request(`${ORIGIN}/ready`));
+        const response = await on.fetch(new Request(`${ORIGIN}/ready`, { method }));
         return { status: response.status, text: await response.text(), error: logged[0]?.error };
       };
       const fine = Object.fromEntries(SIX_MODELS.map((model) => [model, {}]));
@@ -1767,6 +1767,8 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         ["a model in two pools", { ...fine, both: { models: ["beta", "gamma"] } }, "beta is in two pools"],
         ["a limit that doesn't exist", { ...fine, beta: { requestPerMinute: 60 } }, "requestPerMinute is not a limit"],
         ["a limit that isn't set", { ...fine, beta: { requestsPerMinute: undefined } }, "requestsPerMinute must be a whole number"],
+        // After each test nothing that was logged may hold these words.
+        ["a secret set as a limit", { ...fine, beta: { requestsPerMinute: SECRET_WORDS } }, "requestsPerMinute must be a whole number"],
         // A Durable Object can't send these three as they are.
         ["a pool of a class", { ...fine, beta: new SixtyAMinute() }, "pool beta: must be a plain object"],
         ["models in a Set", { ...fine, beta: { models: new Set(["beta"]) } }, "pool beta: models must be a list"],
@@ -1818,6 +1820,34 @@ export function defineTranslateCapacityScenario(host: TranslateCapacityHost, whe
         world = await host.startCapacity(bare({ pools: bare({ ...fine, beta: bare({ requestsPerMinute: 60 }) }) }));
         expect(await ready()).toMatchObject({ status: 200 });
         expect(await send({ ...WITH_FALLBACK, targetLocales: LOCALES })).toMatchObject({ status: 200, answer: { status: "success" } });
+      });
+
+      it.each<[what: string, pools: Pools, expected: number]>([
+        ["right", fine, 200],
+        ["wrong", withoutBeta, 503],
+      ])(
+        "an app with %s limits says so without a model call or a slot, and HEAD gets the same without a body",
+        async (_, pools, expected) => {
+          world = await host.startCapacity({ pools: pools as CapacityLimits["pools"] });
+          const [got, headed] = [await ready(), await ready(app, "HEAD")];
+          expect([got.status, headed.status, headed.text]).toEqual([expected, expected, ""]);
+          // The stacks below it differ.
+          expect(headed.error?.split("\n")[0]).toBe(got.error?.split("\n")[0]);
+          expect((await world.capacity.status()).inUse).toEqual({ immediate: 0, background: 0 });
+
+          const read = limitsRead;
+          const wrong = await app.fetch(new Request(`${ORIGIN}/ready`, { method: "POST" }));
+          expect([wrong.status, wrong.headers.get("allow"), limitsRead]).toEqual([405, "GET, HEAD", read]);
+          expect([calls, asks]).toEqual([[], []]);
+        },
+      );
+
+      it("the log says everything that keeps an app from being ready, not only the limits", async () => {
+        world = await host.startCapacity({ pools: withoutBeta as CapacityLimits["pools"] });
+        const { status, text, error } = await ready(build({ admins: [""] }));
+        expect([status, text]).toEqual([503, expect.not.stringMatching(/admins|beta|pool/)]);
+        expect(error).toMatch(/^settings: Error: admins is empty/);
+        expect(error).toMatch(/^capacity: Error: beta is in no pool/m);
       });
 
       it("an app isn't ready while it can't ask for them", async () => {

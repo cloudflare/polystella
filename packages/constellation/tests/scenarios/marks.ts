@@ -92,10 +92,11 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
           const before = beforeWrite;
           beforeWrite = undefined;
           await before?.();
-          await real.batch(statements);
+          const rows = await real.batch(statements);
           const after = afterWrite;
           afterWrite = undefined;
           await after?.();
+          return rows;
         },
       };
       app = readingEverything(previewing(host.createConstellation))({

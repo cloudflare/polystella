@@ -520,7 +520,7 @@
     "name": "a bundle",
     "as": "reader",
     "method": "GET",
-    "path": "/glossaries/bookshop/default.json",
+    "path": "/api/v1/glossaries/bookshop/default",
     "status": 200,
     "answer": {
       "project": "bookshop",
@@ -554,7 +554,7 @@
     "name": "an exact release",
     "as": "reader",
     "method": "GET",
-    "path": "/glossaries/bookshop/default@1.json",
+    "path": "/api/v1/glossaries/bookshop/default/releases/1",
     "status": 200,
     "answer": {
       "project": "bookshop",
@@ -588,7 +588,7 @@
     "name": "a bundle that isn't there",
     "as": "reader",
     "method": "GET",
-    "path": "/glossaries/bookshop/nothing.json",
+    "path": "/api/v1/glossaries/bookshop/nothing",
     "status": 404,
     "answer": {
       "error": "<string>",

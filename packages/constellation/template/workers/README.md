@@ -29,7 +29,7 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
 
 4. Put the Worker behind Cloudflare Access:
    1. In the dashboard, open the Worker, go to **Settings** → **Domains & Routes**, and turn on **Cloudflare Access** for `workers.dev`. This creates an Access application.
-   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and `/api/v1/*` and save. Service accounts, such as project builds, use those paths with their own key instead of signing in; every other path stays behind Access. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`), and `/glossaries/*` covers them. If you use a narrower rule that matches one segment, change it to cover two. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
+   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/api/v1/*` and save. Service accounts, such as project builds, use those addresses with their own key instead of signing in; every other address stays behind Access. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
    3. Copy your team domain and the application's **Application Audience (AUD) tag** into `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`.
 
 5. Put your email in `ADMINS` (comma-separated). Admins can publish everywhere, give other people publish rights and manage service accounts in the app. Then deploy again.
@@ -69,7 +69,7 @@ To undo it, comment the line out again and deploy.
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
 
 ```sh
-curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<project>/<source>.json
+curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://{{name}}.<your-subdomain>.workers.dev/api/v1/glossaries/<project>/<source>
 ```
 
 ## Develop locally

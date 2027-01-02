@@ -118,8 +118,8 @@ const resultSchema = z.object({
     .optional()
     .describe(
       "Seconds until a call may be able to start again. Set whenever a text has CAPACITY_UNAVAILABLE, whatever the status. It says " +
-        "when to try, not that trying again is safe or free. Repeat " +
-        "a 503 or 500 with the same Idempotency-Key. After a 200, whose answer is kept, send what is missing with a new one.",
+        "when to try, not that trying again is safe or free. You can repeat a 503 or a 500 with the same Idempotency-Key, but a 500 can " +
+        "pay again. After a 200, that key gives the same answer again, so send only what is missing, with a new one.",
     )
     .meta({ type: "integer" }),
 });

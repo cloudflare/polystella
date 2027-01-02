@@ -76,10 +76,11 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
           const interfere = beforeWrite;
           beforeWrite = undefined;
           await interfere?.();
-          await real.batch(statements);
+          const rows = await real.batch(statements);
           const follow = afterWrite;
           afterWrite = undefined;
           await follow?.();
+          return rows;
         },
       };
       const formats = [

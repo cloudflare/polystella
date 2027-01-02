@@ -17,7 +17,8 @@ import {
 } from "@oslojs/webauthn";
 
 import type { ActivityEvent, Person } from "../model.js";
-import { json, newToken, readJson, sha256 } from "./http.js";
+import { json, newToken, sha256 } from "./http.js";
+import { type Asked, type AskedByPerson, type Route, defineRoute } from "./operations/operation.js";
 import { HttpError, object, string } from "./parse.js";
 import type { Identity } from "./ports.js";
 import type { SqlDatabase, SqlStatement, SqlValue } from "./sql.js";
@@ -69,7 +70,8 @@ const cookieName = (config: PasskeySignIn): string => (secure(config) ? "__Host-
 function sessionToken(config: PasskeySignIn, request: Request): string | undefined {
   const name = cookieName(config);
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, value] = part.trim().split("=", 2);
+    // HTTP allows only spaces and tabs around a cookie. The lookbehind keeps the match linear.
+    const [key, value] = part.replace(/^[ \t]+|(?<![ \t])[ \t]+$/g, "").split("=", 2);
     if (key === name && value) return value;
   }
   return undefined;
@@ -92,10 +94,10 @@ export interface AuthDeps {
   db: SqlDatabase;
   config: PasskeySignIn;
   admins: Set<string>;
-  signedIn(request: Request): Promise<Person>;
   event(me: Person, type: ActivityEvent["type"], title: string): SqlStatement;
-  /** Commits `statements` and answers as every write does, with the overview. */
-  answer(me: Person, statements: SqlStatement[]): Promise<Response>;
+  /** Runs a write and answers as every write does, with the overview. */
+  written(asked: AskedByPerson, write: () => Promise<Record<string, unknown>>): Promise<Response>;
+  commit(statements: SqlStatement[]): Promise<void>;
 }
 
 const emailOf = (value: unknown): string => {
@@ -213,16 +215,11 @@ async function startSession(db: SqlDatabase, config: PasskeySignIn, email: strin
 
 const anyPasskey = async (db: SqlDatabase): Promise<boolean> => (await db.all("SELECT 1 FROM passkeys LIMIT 1")).length > 0;
 
-/** Answers /api/auth/*: first setup, sign-in links, passkey sign-in and sign-out. */
-export async function authRoute(request: Request, pathname: string, deps: AuthDeps): Promise<Response> {
-  const { db, config, admins } = deps;
+/** The routes of first setup, sign-in links, passkey sign-in and sign-out. Without passkeys, the app has none of them. */
+export function authRoutes({ db, config, admins, event, written, commit }: AuthDeps): Route[] {
   const rpId = new URL(config.origin).hostname;
-  const route = pathname.slice("/api/auth/".length);
-  if (request.method === "GET" && route === "status") return json({ setup: !(await anyPasskey(db)) });
-  if (request.method !== "POST") return json({ error: "Not found" }, 404);
-  const body = await readJson(request);
 
-  if (route === "register/options") {
+  async function startRegistration({ body }: Asked): Promise<Response> {
     let purpose: "setup" | "link" | "recover";
     let email: string;
     let name: string | null = null;
@@ -268,7 +265,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     });
   }
 
-  if (route === "register/verify") {
+  async function register({ body }: Asked): Promise<Response> {
     const credential = object(body.credential, "credential");
     const response = object(credential.response, "credential.response");
     const clientDataJSON = bytes(response.clientDataJSON, "credential.response.clientDataJSON");
@@ -353,12 +350,12 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     return startSession(db, config, email, id);
   }
 
-  if (route === "sign-in/options") {
+  async function startSignIn(): Promise<Response> {
     const challenge = await startChallenge(db, "sign-in", null, null, null);
     return json({ options: { challenge, rpId, timeout: 120_000, userVerification: "preferred", allowCredentials: [] } });
   }
 
-  if (route === "sign-in/verify") {
+  async function signIn({ body }: Asked): Promise<Response> {
     const credential = object(body.credential, "credential");
     const response = object(credential.response, "credential.response");
     const clientDataJSON = bytes(response.clientDataJSON, "credential.response.clientDataJSON");
@@ -396,14 +393,13 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     return startSession(db, config, String(row.email), id);
   }
 
-  if (route === "sign-out") {
+  async function signOut({ request }: Asked): Promise<Response> {
     const token = sessionToken(config, request);
     if (token) await db.batch([{ sql: "DELETE FROM sessions WHERE hash = ?", params: [await sha256(token)] }]);
     return json({ ok: true }, 200, { "set-cookie": sessionCookie(config, "", 0) });
   }
 
-  if (route === "links") {
-    const me = await deps.signedIn(request);
+  async function makeLink({ me, body }: AskedByPerson): Promise<Response> {
     const email = emailOf(body.email);
     if (email !== me.email && !admins.has(me.email)) throw new HttpError(403, "Only admins can make sign-in links for other people");
     const token = newToken();
@@ -416,7 +412,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
       },
       // Listed right away, so admins can give an invited person publish rights before they first sign in.
       { sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, '[]') ON CONFLICT(email) DO NOTHING", params: [email, email] },
-      deps.event(
+      event(
         me,
         "people",
         email === me.email ? `${me.name} made a sign-in link for another device` : `${me.name} made a sign-in link for ${email}`,
@@ -426,15 +422,14 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     return json({ url: `${config.origin}/#sign-in=${token}` });
   }
 
-  if (route === "revoke") {
-    const me = await deps.signedIn(request);
+  async function removeAccess({ me, body }: AskedByPerson): Promise<Record<string, unknown>> {
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can remove access");
     const email = emailOf(body.email);
     if (email === me.email) throw new HttpError(400, "You can't remove your own access");
     // Only while the remover still has a passkey: two admins removing each other at once must not empty the table,
     // which would open first-admin setup to anyone. Grants go too, so a later invite starts from nothing.
     const stillHere = "EXISTS (SELECT 1 FROM passkeys WHERE email = ?)";
-    return deps.answer(me, [
+    await commit([
       { sql: `DELETE FROM passkeys WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
       { sql: `DELETE FROM sessions WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
       { sql: `DELETE FROM sign_in_links WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
@@ -454,7 +449,47 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
         { sql: stillHere, params: [me.email] },
       ),
     ]);
+    return {};
   }
 
-  return json({ error: "Not found" }, 404);
+  /** A route for callers who aren't signed in yet. It still takes only JSON, which another site's form can't post. */
+  const open = (path: string, handle: (asked: Asked) => Promise<Response>): Route =>
+    defineRoute({
+      method: "POST",
+      path,
+      params: {},
+      signIn: "none",
+      body: {},
+      async handle(asked, { migrated }) {
+        await migrated();
+        return handle(asked);
+      },
+    });
+
+  return [
+    defineRoute({
+      method: "GET",
+      path: "/api/auth/status",
+      params: {},
+      signIn: "none",
+      async handle(_asked, { migrated }) {
+        await migrated();
+        return json({ setup: !(await anyPasskey(db)) });
+      },
+    }),
+    open("/api/auth/register/options", startRegistration),
+    open("/api/auth/register/verify", register),
+    open("/api/auth/sign-in/options", startSignIn),
+    open("/api/auth/sign-in/verify", signIn),
+    open("/api/auth/sign-out", signOut),
+    defineRoute({ method: "POST", path: "/api/auth/links", params: {}, signIn: "person", body: {}, handle: makeLink }),
+    defineRoute({
+      method: "POST",
+      path: "/api/auth/revoke",
+      params: {},
+      signIn: "person",
+      body: {},
+      handle: (asked) => written(asked, () => removeAccess(asked)),
+    }),
+  ];
 }

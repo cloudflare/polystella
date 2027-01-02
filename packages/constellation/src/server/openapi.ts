@@ -11,7 +11,7 @@ import { ID } from "./parse.js";
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.3.0";
+const API_VERSION = "1.4.0";
 
 type Schema = Record<string, unknown>;
 
@@ -106,6 +106,8 @@ const DESCRIPTION = `Translate content with a team's published glossaries, and f
 **Signing in.** Send a service account key as \`Authorization: Bearer cst_…\`, or use a machine identity that the installation's sign-in verified, and no \`Authorization\` header. \`/health\` and \`/ready\` need neither, unless something in front of the app blocks them.
 
 **Request IDs.** Every answer from the app has an \`X-Request-Id\` header, and every JSON error from it has the same value as \`requestId\`. An unexpected error answers \`500\` with \`error\` and \`requestId\`. A server or proxy in front of the app can answer on its own, without either.
+
+**Addresses.** An address the app doesn't have answers \`404\`, and one that takes another method \`405\` with \`Allow\`, both before sign-in. \`HEAD\` works wherever \`GET\` does.
 
 **Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with \`UNKNOWN_OPTION\`. The keys inside \`content\` and \`context.hints\` are yours.
 
@@ -275,8 +277,7 @@ const STATUS_MEANINGS: Record<number, string> = {
   501: "Translation is off.",
   503:
     "No call to a model could start in time, so nothing was sent and nothing was paid. Send the same request again after Retry-After " +
-    "seconds, also with the same Idempotency-Key. Only an installation that shares its AI capacity answers this. Sharing it is optional, " +
-    "and required once background jobs are on.",
+    "seconds, also with the same Idempotency-Key. Only an installation that shares its AI capacity answers this.",
   504:
     "Time ran out before anything was translated. error says whether to send less or to try again later. An answer without " +
     "results ended before any call to a model, so nothing was paid.",
@@ -327,7 +328,9 @@ function bundleOperation(operationId: string, summary: string, parameters: Schem
     get: {
       operationId,
       summary,
-      description: "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+      description:
+        "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist. " +
+        "HEAD works too, and doesn't count as a download.",
       security: serviceAccount,
       parameters: [idPath("project", "The project's id."), idPath("source", "The content source's id."), ...parameters],
       responses: {
@@ -389,10 +392,12 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
           },
         },
       },
-      "/glossaries/{project}/{source}.json": bundleOperation("getGlossaryBundle", "Get the pinned or latest release of a glossary", []),
-      "/glossaries/{project}/{source}@{release}.json": bundleOperation("getGlossaryBundleRelease", "Get an exact release of a glossary", [
-        { name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } },
-      ]),
+      "/api/v1/glossaries/{project}/{source}": bundleOperation("getGlossaryBundle", "Get the pinned or latest release of a glossary", []),
+      "/api/v1/glossaries/{project}/{source}/releases/{release}": bundleOperation(
+        "getGlossaryBundleRelease",
+        "Get an exact release of a glossary",
+        [{ name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } }],
+      ),
       "/health": {
         get: {
           operationId: "getHealth",
